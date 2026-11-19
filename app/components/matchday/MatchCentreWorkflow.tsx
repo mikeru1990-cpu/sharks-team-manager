@@ -108,6 +108,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
   const [away, setAway] = useState(0)
   const [finished, setFinished] = useState(false)
   const [loaded, setLoaded] = useState(false)
+  const [restoredMatch, setRestoredMatch] = useState(false)
   const [saveError, setSaveError] = useState(false)
   const [saveRetry, setSaveRetry] = useState(0)
 
@@ -165,6 +166,12 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
       setHome(saved?.home ?? 0)
       setAway(saved?.away ?? 0)
       setFinished(saved?.finished ?? false)
+      if (saved?.finished) {
+        setActive("Report")
+      } else if (typeof saved?.period === "number" && saved.period > 0) {
+        setActive("Live")
+        setRestoredMatch(true)
+      }
     } catch {
       const fallback = getTeamFormat("7v7")
       setFormat("7v7")
@@ -424,6 +431,11 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
         <strong>Match changes are not saved on this device.</strong>
         <p>Keep this page open. Closing or reloading could lose recent changes.</p>
         <button style={action} onClick={() => setSaveRetry(value => value + 1)}>Retry saving</button>
+      </section>}
+      {restoredMatch && !finished && <section role="status" style={panel}>
+        <strong>Your match has been restored.</strong>
+        <p>The saved score, lineup and playing time were loaded from this device with the clock paused. Time away from the app was not added. Check the clock before resuming.</p>
+        <button type="button" style={action} onClick={() => setRestoredMatch(false)}>Got it</button>
       </section>}
 
       <section style={hero}>
