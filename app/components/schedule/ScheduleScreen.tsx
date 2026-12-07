@@ -17,6 +17,8 @@ import {
 import { useSquadPlayers } from "../../lib/useSquadPlayers"
 import {
   createTeamEvent,
+  rescheduleFixture,
+  fixtureTiming,
   loadEventResponses,
   loadGuardianPlayerIds,
   loadTeamEvents,
@@ -346,6 +348,44 @@ export default function ScheduleScreen({ onNavigate }: Props) {
   )
 }
 
+function FixtureChange({ event, onChanged }: {event: TeamEvent; onChanged: () => Promise<void>}) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [notice, setNotice] = useState("")
+  const show = (iso: string) => new Date(iso).toLocaleString("en-GB", {dateStyle:"medium", timeStyle:"short"})
+  const changed = value && Number.isFinite(Date.parse(value)) && Date.parse(value) !== Date.parse(event.startsAt)
+  const timing = changed ? fixtureTiming(event, value) : null
+  return <section className="fos-schedule-card">
+    {!editing ? <button className="fos-back-button" onClick={() => {
+      const start = new Date(event.startsAt)
+      setValue(new Date(start.getTime() - start.getTimezoneOffset()*60000).toISOString().slice(0,16))
+      setError(""); setEditing(true)
+    }}>Change kick-off</button> : <form style={{display:"grid",gap:12}} onSubmit={async e => {
+      e.preventDefault()
+      if (!timing || busy) return
+      setBusy(true); setError("")
+      try {
+        await rescheduleFixture(event, timing.startsAt)
+        setNotice(event.title + ": kick-off changed from " + show(event.startsAt) + " to " + show(timing.startsAt) +
+          (timing.meetAt ? ". Please meet at " + show(timing.meetAt) : "") +
+          (event.locationName ? ". Venue: " + event.locationName : "") + ". Please confirm you can still attend.")
+        setEditing(false); await onChanged()
+      } catch (err) { setError(err instanceof Error ? err.message : "Save failed.") }
+      finally { setBusy(false) }
+    }}>
+      <strong>Current kick-off: {show(event.startsAt)}</strong>
+      <label>Revised kick-off <input type="datetime-local" required value={value} onChange={e=>setValue(e.target.value)} /></label>
+      {timing && <p>New kick-off: {show(timing.startsAt)}. {timing.meetAt ? "Meet: " + show(timing.meetAt) + "." : "No meet time set."}</p>}
+      <button disabled={!changed || busy}>{busy ? "Saving…" : "Confirm fixture change"}</button>
+      <button type="button" disabled={busy} onClick={()=>setEditing(false)}>Cancel</button>
+    </form>}
+    {notice && !editing && <div><strong>Parent update</strong><p>{notice}</p><button onClick={async()=>{try {await navigator.clipboard.writeText(notice);setError("Copied.")} catch {setError("Select and copy the message above.")}}}>Copy parent update</button></div>}
+    {error && <p role="status">{error}</p>}
+  </section>
+}
+
 function EventDetail({
   event,
   players,
@@ -427,6 +467,8 @@ function EventDetail({
           <strong>{event.locationName || "To be confirmed"}</strong>
         </div>
       </section>
+
+      {canManage && event.teamId === teamId && event.eventType === "match" && event.status === "scheduled" && <FixtureChange key={event.id} event={event} onChanged={onChanged} />}
 
       {event.notes && <section className="fos-event-notes"><strong>Event notes</strong><p>{event.notes}</p></section>}
 

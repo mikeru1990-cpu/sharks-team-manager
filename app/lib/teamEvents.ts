@@ -230,3 +230,30 @@ export async function loadGuardianPlayerIds(): Promise<string[]> {
   if (error) throw error
   return (data ?? []).map((row: any) => row.player_id)
 }
+
+export function fixtureTiming(event: TeamEvent, kickoff: string) {
+  const start = new Date(kickoff)
+  const delta = start.getTime() - Date.parse(event.startsAt)
+  const shift = (value: string | null) => value ? new Date(Date.parse(value) + delta).toISOString() : null
+  return { startsAt: start.toISOString(), meetAt: shift(event.meetAt), endsAt: shift(event.endsAt) }
+}
+
+export async function rescheduleFixture(event: TeamEvent, kickoff: string) {
+  const timing = fixtureTiming(event, kickoff)
+  const conflict = "Fixture changed or unavailable. Reopen it and review the latest details."
+  if (event.eventType !== "match" || event.status !== "scheduled") throw new Error(conflict)
+  if (!authRequired) {
+    const key = eventKey(event.teamId)
+    const events = readLocal<TeamEvent[]>(key, [])
+    const index = events.findIndex(row => row.id === event.id && row.startsAt === event.startsAt && row.status === "scheduled" && row.eventType === "match")
+    if (index < 0) throw new Error(conflict)
+    events[index] = { ...events[index], ...timing }
+    writeLocal(key, events)
+    return
+  }
+  const { data, error } = await supabase.from("team_events")
+    .update({ starts_at: timing.startsAt, meet_at: timing.meetAt, ends_at: timing.endsAt })
+    .eq("id", event.id).eq("team_id", event.teamId).eq("starts_at", event.startsAt)
+    .eq("status", "scheduled").eq("event_type", "match").select("id").maybeSingle()
+  if (error || !data) throw new Error(error ? "Could not save the new kick-off. Check your connection and club access." : conflict)
+}
