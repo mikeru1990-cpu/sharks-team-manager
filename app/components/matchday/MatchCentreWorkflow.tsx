@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState, type CSSProperties } from "react"
+import { recentSelections, selectionHint } from "../../lib/selectionHistory"
 import QuarterPlanner from "./RatedQuarterPlanner"
 import { lineupProblem } from "../../lib/matchLineup"
 import { matchWorkflowKey, responseForMatch, type ScheduledMatch } from "../../lib/scheduledMatch"
@@ -92,6 +93,10 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
   const squadPlayers = useSquadPlayers()
   const players = useMemo(() => squadPlayers.filter(isMatchdayEligible), [squadPlayers])
   const [active, setActive] = useState<Tab>("Setup")
+  const recent = useMemo(() => {
+    if (!scheduledMatch || active !== "Squad" || typeof window === "undefined") return []
+    try { return recentSelections(localStorage.getItem(historyKey), scheduledMatch) } catch { return [] }
+  }, [scheduledMatch, active])
   const [format, setFormat] = useState<TeamFormatId>("7v7")
   const [selected, setSelected] = useState<string[]>(scheduledMatch ? [] : players.map((player) => player.id))
   const [starters, setStarters] = useState<string[]>(scheduledMatch ? [] : players.slice(0, 7).map((player) => player.id))
@@ -387,7 +392,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
           [
             {
               id: Date.now(),
-              ...(scheduledMatch ? { eventId: scheduledMatch.id, teamId: scheduledMatch.teamId, title: scheduledMatch.title, startsAt: scheduledMatch.startsAt } : {}),
+              ...(scheduledMatch ? { eventId: scheduledMatch.id, teamId: scheduledMatch.teamId, title: scheduledMatch.title, startsAt: scheduledMatch.startsAt, selectionResponses: Object.fromEntries(players.map(p => [p.id, responseForMatch(scheduledMatch, p)])) } : {}),
               date: new Date().toISOString(),
               format,
               home,
@@ -496,6 +501,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
             <button type="button" style={action} disabled={!loaded || period > 0 || finished || !scheduledMatch.availabilityCapturedAt} onClick={selectConfirmedPlayers}>Use Available responses</button>
             {(period > 0 || finished) && <p style={hint}>Squad changes are locked after kick-off. Use Live for substitutions.</p>}
           </div>}
+          {scheduledMatch && <p style={hint}>{recent.length ? "Selection history · last " + recent.length + " completed scheduled match" + (recent.length === 1 ? "" : "es") + " on this device." : "No previous scheduled match history available on this device."}</p>}
           {players.map((player) => (
             <button
               key={player.id}
@@ -507,6 +513,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
             >
               {selected.includes(player.id) ? "✓ SELECTED" : "+ ADD"} · {player.knownAs ?? player.name}
               {scheduledMatch && <span style={{ display: "block", marginTop: 5, fontSize: 13 }}>
+                {recent.length > 0 && <span style={{display:"block"}}>{selectionHint(recent, player.id)}</span>}
                 Response: {{ available: "Available", maybe: "Maybe", unavailable: "Unavailable", unanswered: "Awaiting response" }[responseForMatch(scheduledMatch, player)]}
               </span>}
             </button>
