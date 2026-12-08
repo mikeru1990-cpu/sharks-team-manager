@@ -88,12 +88,27 @@ function playerName(players: SquadStorePlayer[], id: string) {
   return players.find((item) => item.id === id)?.name ?? "Player"
 }
 
-function TouchlineNotes({ notes }: { notes: string }) {
+function TouchlineNotes({ notes, minute }: { notes: string; minute?: number }) {
   const quarters = notes.split(/\r?\n/).map(line => line.trim().match(/^Q([1-4]):\s*(.+)$/i)).filter((row): row is RegExpMatchArray => row !== null)
   const [choice, choose] = useState("")
   const current = quarters.find(row => row[1] === choice) ?? quarters[0]
   const lines = current?.[2].split(/\s+\/\s+/)
+  const changes: { at: number; on: string; off: string; quarter: string }[] = []
+  for (const row of quarters) {
+    for (const unit of row[2].split(/\s+\/\s+/)) {
+      let previous: { end: number; name: string } | undefined
+      for (const part of unit.split(",")) {
+        const slot = part.trim().match(/^(?:plus\s+)?([^(),/\d]+?)\s+\((\d+)\s*[-–]\s*(\d+)\)(?:\s+in turn)?\.?$/)
+        if (!slot || +slot[3] <= +slot[2]) { previous = undefined; continue }
+        const name = slot[1].trim()
+        if (previous && previous.end === +slot[2]) changes.push({ at: +slot[2], off: previous.name, on: name, quarter: row[1] })
+        previous = { end: +slot[3], name }
+      }
+    }
+  }
+  const next = minute === undefined ? undefined : changes.sort((a,b) => a.at-b.at).find(change => change.at >= minute)
   return <section style={panel}>
+    {next && <p role="status"><strong>{next.at === minute ? "Due now" : "Next planned sub"} · {next.at}′ (Q{next.quarter})</strong><br />{next.on} on for {next.off}</p>}
     {current && <div>
       <strong>Quarter lineup</strong>
       <div style={{display:"flex", flexWrap:"wrap", gap:6, margin:"8px 0"}}>{Array.from(new Set(quarters.map(row => row[1]))).sort().map(q =>
@@ -483,7 +498,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
       </div>
 
       {scheduledMatch?.notes.trim() && (active === "Planner" || active === "Live") && (
-        <TouchlineNotes key={scheduledMatch.id} notes={scheduledMatch.notes} />
+        <TouchlineNotes key={scheduledMatch.id} notes={scheduledMatch.notes} minute={active === "Live" && !finished ? Math.floor(seconds / 60) : undefined} />
       )}
 
       {active === "Setup" && (
