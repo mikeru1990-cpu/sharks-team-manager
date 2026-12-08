@@ -88,7 +88,7 @@ function playerName(players: SquadStorePlayer[], id: string) {
   return players.find((item) => item.id === id)?.name ?? "Player"
 }
 
-function TouchlineNotes({ notes, minute }: { notes: string; minute?: number }) {
+function TouchlineNotes({ notes, minute, fixtureKey }: { notes: string; minute?: number; fixtureKey: string }) {
   const quarters = notes.split(/\r?\n/).map(line => line.trim().match(/^Q([1-4]):\s*(.+)$/i)).filter((row): row is RegExpMatchArray => row !== null)
   const [choice, choose] = useState("")
   const current = quarters.find(row => row[1] === choice) ?? quarters[0]
@@ -106,9 +106,26 @@ function TouchlineNotes({ notes, minute }: { notes: string; minute?: number }) {
       }
     }
   }
-  const next = minute === undefined ? undefined : changes.sort((a,b) => a.at-b.at).find(change => change.at >= minute)
+  const storageKey = fixtureKey + ":dismissed-cues"
+  const [dismissed, setDismissed] = useState<string[]>([])
+  useEffect(() => {
+    try {
+      const saved: unknown = JSON.parse(sessionStorage.getItem(storageKey) || "[]")
+      if (Array.isArray(saved)) setDismissed(saved.filter((id): id is string => typeof id === "string"))
+    } catch { /* The reminders still work without storage. */ }
+  }, [storageKey])
+  function cueId(change: typeof changes[number]) {
+    return JSON.stringify([change.quarter, change.at, change.off, change.on])
+  }
+  function saveCues(ids: string[]) {
+    setDismissed(ids)
+    try { sessionStorage.setItem(storageKey, JSON.stringify(ids)) } catch { /* Keep in memory. */ }
+  }
+  const next = minute === undefined ? undefined : changes.sort((a,b) => a.at-b.at).find(change => !dismissed.includes(cueId(change)))
   return <section style={panel}>
-    {next && <p role="status"><strong>{next.at === minute ? "Due now" : "Next planned sub"} · {next.at}′ (Q{next.quarter})</strong><br />{next.on} on for {next.off}</p>}
+    {next && <p role="status"><strong>{minute !== undefined && next.at < minute ? "Still pending" : next.at === minute ? "Due now" : "Next planned sub"} · {next.at}′ (Q{next.quarter})</strong><br />{next.on} on for {next.off}</p>}
+    {next && minute !== undefined && minute >= next.at && <button type="button" style={action} onClick={() => saveCues([...dismissed, cueId(next)])}>Dismiss reminder</button>}
+    {minute !== undefined && dismissed.length > 0 && <button type="button" style={tab} onClick={() => saveCues(dismissed.slice(0,-1))}>Undo last dismissal</button>}
     {current && <div>
       <strong>Quarter lineup</strong>
       <div style={{display:"flex", flexWrap:"wrap", gap:6, margin:"8px 0"}}>{Array.from(new Set(quarters.map(row => row[1]))).sort().map(q =>
@@ -498,7 +515,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
       </div>
 
       {scheduledMatch?.notes.trim() && (active === "Planner" || active === "Live") && (
-        <TouchlineNotes key={scheduledMatch.id} notes={scheduledMatch.notes} minute={active === "Live" && !finished ? Math.floor(seconds / 60) : undefined} />
+        <TouchlineNotes key={key} fixtureKey={key} notes={scheduledMatch.notes} minute={active === "Live" && !finished ? Math.floor(seconds / 60) : undefined} />
       )}
 
       {active === "Setup" && (
