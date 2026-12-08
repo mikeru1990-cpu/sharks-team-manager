@@ -30,6 +30,7 @@ type TimelineEvent = {
   label: string
   scorerId?: string
   offId?: string
+  plannedCueId?: string
   onId?: string
 }
 type Minutes = Record<string, number>
@@ -94,7 +95,7 @@ function cuePlayerId(players: SquadStorePlayer[], label: string) {
   return matches.length === 1 ? matches[0].id : undefined
 }
 
-function TouchlineNotes({ notes, minute, fixtureKey, resolveSub }: { notes: string; minute?: number; fixtureKey: string; resolveSub: (off: string, on: string) => (() => void) | undefined }) {
+function TouchlineNotes({ notes, minute, fixtureKey, timeline, resolveSub }: { notes: string; minute?: number; fixtureKey: string; timeline: TimelineEvent[]; resolveSub: (off: string, on: string, plannedCueId: string) => (() => void) | undefined }) {
   const quarters = notes.split(/\r?\n/).map(line => line.trim().match(/^Q([1-4]):\s*(.+)$/i)).filter((row): row is RegExpMatchArray => row !== null)
   const [choice, choose] = useState("")
   const current = quarters.find(row => row[1] === choice) ?? quarters[0]
@@ -127,11 +128,11 @@ function TouchlineNotes({ notes, minute, fixtureKey, resolveSub }: { notes: stri
     setDismissed(ids)
     try { sessionStorage.setItem(storageKey, JSON.stringify(ids)) } catch { /* Keep in memory. */ }
   }
-  const next = minute === undefined ? undefined : changes.sort((a,b) => a.at-b.at).find(change => !dismissed.includes(cueId(change)))
-  const record = next && minute !== undefined && minute >= next.at ? resolveSub(next.off, next.on) : undefined
+  const next = minute === undefined ? undefined : changes.sort((a,b) => a.at-b.at).find(change => !dismissed.includes(cueId(change)) && !timeline.some(item => item.plannedCueId === cueId(change)))
+  const record = next && minute !== undefined && minute >= next.at ? resolveSub(next.off, next.on, cueId(next)) : undefined
   return <section style={panel}>
     {next && <p role="status"><strong>{minute !== undefined && next.at < minute ? "Still pending" : next.at === minute ? "Due now" : "Next planned sub"} · {next.at}′ (Q{next.quarter})</strong><br />{next.on} on for {next.off}</p>}
-    {next && record && <button type="button" style={action} onClick={() => { record(); saveCues([...dismissed, cueId(next)]) }}>Record sub: {next.on} on for {next.off}</button>}
+    {next && record && <button type="button" style={action} onClick={record}>Record sub: {next.on} on for {next.off}</button>}
     {next && minute !== undefined && minute >= next.at && !record && <p style={hint}>Check the players on the pitch and bench before recording this change manually.</p>}
     {next && minute !== undefined && minute >= next.at && <button type="button" style={action} onClick={() => saveCues([...dismissed, cueId(next)])}>Dismiss reminder</button>}
     {minute !== undefined && dismissed.length > 0 && <button type="button" style={tab} onClick={() => saveCues(dismissed.slice(0,-1))}>Undo last dismissal</button>}
@@ -373,7 +374,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
     setRunning(true)
   }
 
-  function sub(offId: string, onId: string) {
+  function sub(offId: string, onId: string, plannedCueId?: string) {
     snapshot()
     const pos = positions[offId]
     setLive((current) => current.map((id) => (id === offId ? onId : id)))
@@ -383,7 +384,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
       if (pos) next[onId] = pos
       return next
     })
-    event("sub", `${playerName(players, offId)} → ${playerName(players, onId)}`, { offId, onId })
+    event("sub", `${playerName(players, offId)} → ${playerName(players, onId)}`, { offId, onId, plannedCueId })
   }
 
   function goal(scorerId: string) {
@@ -524,11 +525,11 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
       </div>
 
       {scheduledMatch?.notes.trim() && (active === "Planner" || active === "Live") && (
-        <TouchlineNotes key={key} fixtureKey={key} resolveSub={(off, on) => {
+        <TouchlineNotes key={key} fixtureKey={key} timeline={timeline} resolveSub={(off, on, plannedCueId) => {
           if (!loaded || period < 1 || finished) return undefined
           const offId = cuePlayerId(players, off), onId = cuePlayerId(players, on)
           if (!offId || !onId || offId === onId || !live.includes(offId) || !bench.includes(onId)) return undefined
-          return () => sub(offId, onId)
+          return () => sub(offId, onId, plannedCueId)
         }} notes={scheduledMatch.notes} minute={active === "Live" && !finished ? Math.floor(seconds / 60) : undefined} />
       )}
 
