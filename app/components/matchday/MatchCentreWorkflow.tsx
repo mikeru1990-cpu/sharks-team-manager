@@ -385,6 +385,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
   }
 
   function sub(offId: string, onId: string, plannedCueId?: string) {
+    if (!matchUnderway || !live.includes(offId) || !bench.includes(onId)) return
     snapshot()
     const pos = positions[offId]
     setLive((current) => current.map((id) => (id === offId ? onId : id)))
@@ -683,7 +684,12 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
         />
       )}
 
-      {active === "Live" && (
+      {active === "Live" && !matchUnderway && (
+        <section style={panel}><strong>{finished ? "Match finished" : "Ready for kick-off?"}</strong>
+          <button style={primary} onClick={() => setActive(finished ? "Report" : "Lineup")}>{finished ? "View match report" : "Review starting lineup"}</button>
+        </section>
+      )}
+      {active === "Live" && matchUnderway && (
         <Live
           clock={clock}
           running={running}
@@ -895,7 +901,7 @@ function Live({
 }) {
   const players = useSquadPlayers()
   const [off, setOff] = useState("")
-  const [scoring, setScoring] = useState(false)
+  const [scoring, setScoring] = useState<"team" | "opposition" | null>(null)
 
   return (
     <section style={panel}>
@@ -908,23 +914,26 @@ function Live({
       </div>
 
       <div style={three}>
-        <button style={action} onClick={() => setScoring(true)}>⚽ Goal</button>
-        <button style={action} onClick={oppGoal}>Opp goal</button>
+        <button style={action} onClick={() => setScoring("team")}>⚽ Goal</button>
+        <button style={action} onClick={() => setScoring("opposition")}>Opp goal</button>
         <button disabled={!canUndo} style={action} onClick={undoLast}>↶ Undo</button>
       </div>
 
-      {scoring && (
+      {scoring === "opposition" && <div style={chooser}><strong>Record a goal for the opposition?</strong><button style={primary} onClick={() => { oppGoal(); setScoring(null) }}>Confirm opposition goal</button><button style={action} onClick={() => setScoring(null)}>Cancel</button></div>}
+      {scoring === "team" && (
         <div style={chooser}>
           <strong>Who scored?</strong>
-          {live.filter((id) => positions[id] !== "GK").map((id) => (
-            <button key={id} style={row} onClick={() => { goal(id); setScoring(false) }}>{playerName(players, id)}</button>
+          {live.map((id) => (
+            <button key={id} style={row} onClick={() => { goal(id); setScoring(null) }}>{playerName(players, id)}</button>
           ))}
-          <button style={action} onClick={() => setScoring(false)}>Cancel</button>
+          <button style={action} onClick={() => setScoring(null)}>Cancel</button>
         </div>
       )}
 
+      <details><summary style={{cursor:"pointer", padding:"14px 0"}}>Pitch and formation</summary>
       <FormationPicker formations={formations} value={formation} change={changeFormation} />
       <Pitch ids={live} positions={positions} minutes={minutes} swap={swap} layout={layout} expected={expected} />
+      </details>
 
       {least && most && (
         <div style={fair}>
@@ -942,7 +951,7 @@ function Live({
           </button>
         ))}
         {bench.map((id) => (
-          <button disabled={!off} key={id} onClick={() => { sub(off, id); setOff("") }} style={row}>
+          <button disabled={!live.includes(off)} key={id} onClick={() => { sub(off, id); setOff("") }} style={row}>
             ON · {playerName(players, id)}
           </button>
         ))}
