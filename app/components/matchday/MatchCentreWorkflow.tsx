@@ -95,6 +95,16 @@ function cuePlayerId(players: SquadStorePlayer[], label: string) {
   return matches.length === 1 ? matches[0].id : undefined
 }
 
+function plannedTiming(item: TimelineEvent) {
+  if (item.type !== "sub" || !item.plannedCueId) return ""
+  try {
+    const cue: unknown = JSON.parse(item.plannedCueId)
+    if (!Array.isArray(cue) || cue.length !== 4 || typeof cue[1] !== "number" || !Number.isInteger(cue[1]) || cue[1] < 0) return ""
+    const delta = item.minute - cue[1]
+    return `Planned ${cue[1]}′ · ${delta === 0 ? "on time" : Math.abs(delta) + " min " + (delta > 0 ? "later" : "earlier")}`
+  } catch { return "" }
+}
+
 function TouchlineNotes({ notes, minute, fixtureKey, timeline, resolveSub }: { notes: string; minute?: number; fixtureKey: string; timeline: TimelineEvent[]; resolveSub: (off: string, on: string, plannedCueId: string) => (() => void) | undefined }) {
   const quarters = notes.split(/\r?\n/).map(line => line.trim().match(/^Q([1-4]):\s*(.+)$/i)).filter((row): row is RegExpMatchArray => row !== null)
   const [choice, choose] = useState("")
@@ -725,7 +735,10 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
               </div>
             ))}
           <h3>Timeline</h3>
-          {timeline.map((item) => <div key={item.id} style={eventStyle}>{item.label}</div>)}
+          {timeline.map(item => {
+            const timing = plannedTiming(item)
+            return <div key={item.id} style={eventStyle}>{item.label}{timing && <small style={{display:"block", marginTop:4}}>{timing}</small>}</div>
+          })}
         </section>
       )}
     </div>
