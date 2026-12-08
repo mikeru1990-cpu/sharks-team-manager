@@ -88,6 +88,25 @@ function playerName(players: SquadStorePlayer[], id: string) {
   return players.find((item) => item.id === id)?.name ?? "Player"
 }
 
+function TouchlineNotes({ notes }: { notes: string }) {
+  const quarters = notes.split(/\r?\n/).map(line => line.trim().match(/^Q([1-4]):\s*(.+)$/i)).filter((row): row is RegExpMatchArray => row !== null)
+  const [choice, choose] = useState("")
+  const current = quarters.find(row => row[1] === choice) ?? quarters[0]
+  const lines = current?.[2].split(/\s+\/\s+/)
+  return <section style={panel}>
+    {current && <div>
+      <strong>Quarter lineup</strong>
+      <div style={{display:"flex", flexWrap:"wrap", gap:6, margin:"8px 0"}}>{Array.from(new Set(quarters.map(row => row[1]))).sort().map(q =>
+        <button key={q} type="button" aria-pressed={q === current[1]} style={{...(q === current[1] ? tabOn : tab), minHeight:44}} onClick={() => choose(q)}>Q{q}</button>
+      )}</div>
+      {lines?.length === 3 ? lines.map((line, i) => <p key={i}><b>{["Defence","Midfield","Forward"][i]}:</b> {line}</p>) : <p>{current[2]}</p>}
+    </div>}
+    <details><summary style={{cursor:"pointer", padding:"10px 0", fontWeight:700}}>Touchline notes</summary>
+      <p style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{notes}</p>
+    </details>
+  </section>
+}
+
 export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch?: ScheduledMatch }) {
   const key = scheduledMatch ? matchWorkflowKey(scheduledMatch) : standaloneKey
   const squadPlayers = useSquadPlayers()
@@ -464,14 +483,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
       </div>
 
       {scheduledMatch?.notes.trim() && (active === "Planner" || active === "Live") && (
-        <details key={scheduledMatch.id} style={panel}>
-          <summary style={{ cursor: "pointer", padding: "10px 0", fontWeight: 700 }}>Touchline notes</summary>
-          {scheduledMatch.notes.split(/\n\s*\n/).sort((a, b) =>
-            Number(/^Q[1-4]:/m.test(b)) - Number(/^Q[1-4]:/m.test(a))
-          ).map((section, index) => (
-            <p key={index} style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>{section.trim()}</p>
-          ))}
-        </details>
+        <TouchlineNotes key={scheduledMatch.id} notes={scheduledMatch.notes} />
       )}
 
       {active === "Setup" && (
