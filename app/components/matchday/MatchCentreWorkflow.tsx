@@ -463,6 +463,17 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
         ))}
       </div>
 
+      {scheduledMatch?.notes.trim() && (active === "Planner" || active === "Live") && (
+        <details key={scheduledMatch.id} style={panel}>
+          <summary style={{ cursor: "pointer", padding: "10px 0", fontWeight: 700 }}>Touchline notes</summary>
+          {scheduledMatch.notes.split(/\n\s*\n/).sort((a, b) =>
+            Number(/^Q[1-4]:/m.test(b)) - Number(/^Q[1-4]:/m.test(a))
+          ).map((section, index) => (
+            <p key={index} style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", lineHeight: 1.55 }}>{section.trim()}</p>
+          ))}
+        </details>
+      )}
+
       {active === "Setup" && (
         <section style={panel}>
           <div style={sectionHead}>
