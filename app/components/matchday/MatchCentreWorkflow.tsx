@@ -467,10 +467,11 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
     if (finished || !atBreak || period < 1 || period >= periods) return
     setUndo(null)
     setPeriodStart(seconds)
-    setPeriod(period + 1)
+    const nextPeriod = period + 1
+    setPeriod(nextPeriod)
     setAtBreak(false)
     setRunning(true)
-    event("period", periods === 4 ? `Q${period + 1} started` : "Second half started")
+    event("period", periods === 4 ? `Q${nextPeriod} started` : "Second half started")
   }
 
   function fullTime() {
@@ -562,6 +563,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
       {active === "Live" && matchUnderway && (
         <Live
           clock={clock}
+          lastAction={timeline[0]}
           remaining={periodClock(seconds, periodStart, matchMinutes, periods)}
           running={running}
           setRunning={setRunning}
@@ -872,7 +874,7 @@ function Pitch({
 }
 
 function Live({
-  clock, remaining,
+  clock, remaining, lastAction,
   running,
   setRunning,
   home,
@@ -899,6 +901,7 @@ function Live({
   atBreak, periods, endPeriod, startNextPeriod,
   fullTime,
 }: {
+  lastAction?: TimelineEvent
   remaining: string | null
   clock: string
   running: boolean
@@ -950,13 +953,14 @@ function Live({
           <h2 style={{ margin:"3px 0" }}>Us {home} – {away} Them</h2>
           <strong>{clock} played</strong>{!atBreak && remaining && <div>{stage} · {remaining}</div>}
         </div>
-        <button style={primary} onClick={atBreak ? startNextPeriod : () => setRunning(!running)}>{atBreak ? (periods === 4 ? `Start Q${period + 1}` : "Start second half") : running ? "Pause" : "Resume"}</button>
+        <button style={primary} onClick={() => { if (atBreak) { choose(null); startNextPeriod() } else setRunning(!running) }}>{atBreak ? (periods === 4 ? `Start Q${period + 1}` : "Start second half") : running ? "Pause" : "Resume"}</button>
       </div>
       <div style={three}>
         <button style={action} onClick={() => choose("team")}>Our goal</button>
         <button style={action} onClick={() => choose("opposition")}>Their goal</button>
         <button style={action} onClick={() => choose("sub")}>Substitution</button>
       </div>
+      <div role="status" aria-live="polite" style={hint}>{lastAction ? `Last recorded · ${lastAction.minute}′ · ${lastAction.label}` : "No match actions recorded yet."}</div>
       {scoring === "sub" && <div style={chooser}>
         <strong>{!bench.length ? "No substitutes on the bench" : !validOff ? "Who is coming off?" : !validOn ? "Who is going on?" : "Confirm substitution"}</strong>
         {bench.length > 0 && !validOff && live.map(id => <button key={id} style={action} onClick={() => {setOff(id);setOn("")}}>{playerName(players,id)}</button>)}
