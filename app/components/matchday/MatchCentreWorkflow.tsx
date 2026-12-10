@@ -539,7 +539,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
         <button type="button" style={action} onClick={() => setRestoredMatch(false)}>Got it</button>
       </section>}
 
-      <section style={hero}>
+      {!(active === "Live" && matchUnderway) && <section style={hero}>
         <div>
           <small>{finished ? "FULL TIME" : atBreak ? (periods === 4 ? `BREAK AFTER Q${period}` : "HALF TIME") : periods === 4 && period ? `QUARTER ${period} OF 4` : period === 2 ? "SECOND HALF" : period === 1 ? "FIRST HALF" : "PRE-MATCH"}</small>
           <h2 style={{ margin: "4px 0" }}>{running ? "LIVE" : finished ? "COMPLETE" : period > 0 ? "PAUSED" : "READY"}</h2>
@@ -549,7 +549,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
           <strong style={{ fontSize: 34 }}>{home}-{away}</strong>
           <small style={{ display: "block" }}>LEONARD STANLEY · {format}</small>
         </div>
-      </section>
+      </section>}
 
       <div style={tabsStyle}>
         {tabs.map((tabName) => (
@@ -558,6 +558,39 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
           </button>
         ))}
       </div>
+
+      {active === "Live" && matchUnderway && (
+        <Live
+          clock={clock}
+          remaining={periodClock(seconds, periodStart, matchMinutes, periods)}
+          running={running}
+          setRunning={setRunning}
+          home={home}
+          away={away}
+          live={live}
+          bench={bench}
+          sub={sub}
+          goal={goal}
+          oppGoal={oppGoal}
+          positions={positions}
+          minutes={minutes}
+          formation={formation}
+          formations={config.formations}
+          format={format}
+          expected={required}
+          layout={layout}
+          changeFormation={changeFormation}
+          swap={swap}
+          undoLast={undoLast}
+          canUndo={!!undo && !running && !finished}
+          least={least}
+          most={most}
+          period={period}
+          atBreak={atBreak} periods={periods} endPeriod={endPeriod}
+          startNextPeriod={startNextPeriod}
+          fullTime={fullTime}
+        />
+      )}
 
       {scheduledMatch?.notes.trim() && (active === "Planner" || active === "Live") && (
         <TouchlineNotes key={`${key}:${period}:${atBreak}`} focusQuarter={active === "Live" && periods === 4 && period ? period + Number(atBreak) : undefined} fixtureKey={key} timeline={timeline} resolveSub={(off, on, plannedCueId) => {
@@ -717,39 +750,6 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
           <button style={primary} onClick={() => setActive(finished ? "Report" : "Lineup")}>{finished ? "View match report" : "Review starting lineup"}</button>
         </section>
       )}
-      {active === "Live" && matchUnderway && (
-        <Live
-          clock={clock}
-          remaining={periodClock(seconds, periodStart, matchMinutes, periods)}
-          running={running}
-          setRunning={setRunning}
-          home={home}
-          away={away}
-          live={live}
-          bench={bench}
-          sub={sub}
-          goal={goal}
-          oppGoal={oppGoal}
-          positions={positions}
-          minutes={minutes}
-          formation={formation}
-          formations={config.formations}
-          format={format}
-          expected={required}
-          layout={layout}
-          changeFormation={changeFormation}
-          swap={swap}
-          undoLast={undoLast}
-          canUndo={!!undo && !running && !finished}
-          least={least}
-          most={most}
-          period={period}
-          atBreak={atBreak} periods={periods} endPeriod={endPeriod}
-          startNextPeriod={startNextPeriod}
-          fullTime={fullTime}
-        />
-      )}
-
       {active === "Report" && (
         <section style={panel}>
           <div style={sectionHead}>
@@ -932,24 +932,39 @@ function Live({
 }) {
   const players = useSquadPlayers()
   const [off, setOff] = useState("")
-  const [scoring, setScoring] = useState<"team" | "opposition" | null>(null)
-
+  const [on, setOn] = useState("")
+  const [scoring, setScoring] = useState<"team" | "opposition" | "sub" | null>(null)
+  function choose(tool: typeof scoring) {
+    setOff("")
+    setOn("")
+    setScoring(tool)
+  }
+  const stage = periods === 4 ? "Q" + period : "Half " + period
+  const validOff = live.includes(off)
+  const validOn = bench.includes(on)
   return (
-    <section style={panel}>
+    <section style={panel} aria-label="Live match controls">
       <div style={liveHead}>
         <div>
-          <small style={eyebrow}>{format} · {formation}</small>
-          <h2 style={{ margin: "3px 0 0" }}>{clock} · {home}-{away}</h2>
-          {remaining && <strong>{atBreak ? "Break after " : ""}{periods === 4 ? "Q" : "Half "}{period}{!atBreak && " · " + remaining}</strong>}
+          <small style={eyebrow}>{stage} · {atBreak ? "BREAK" : running ? "PLAYING" : "PAUSED"}</small>
+          <h2 style={{ margin:"3px 0" }}>Us {home} – {away} Them</h2>
+          <strong>{clock} played</strong>{!atBreak && remaining && <div>{stage} · {remaining}</div>}
         </div>
         <button style={primary} onClick={atBreak ? startNextPeriod : () => setRunning(!running)}>{atBreak ? (periods === 4 ? `Start Q${period + 1}` : "Start second half") : running ? "Pause" : "Resume"}</button>
       </div>
-
       <div style={three}>
-        <button style={action} onClick={() => setScoring("team")}>⚽ Goal</button>
-        <button style={action} onClick={() => setScoring("opposition")}>Opp goal</button>
-        <button disabled={!canUndo} style={action} onClick={undoLast}>↶ Undo</button>
+        <button style={action} onClick={() => choose("team")}>Our goal</button>
+        <button style={action} onClick={() => choose("opposition")}>Their goal</button>
+        <button style={action} onClick={() => choose("sub")}>Substitution</button>
       </div>
+      {scoring === "sub" && <div style={chooser}>
+        <strong>{!bench.length ? "No substitutes on the bench" : !validOff ? "Who is coming off?" : !validOn ? "Who is going on?" : "Confirm substitution"}</strong>
+        {bench.length > 0 && !validOff && live.map(id => <button key={id} style={action} onClick={() => {setOff(id);setOn("")}}>{playerName(players,id)}</button>)}
+        {validOff && <span>Off: {playerName(players,off)}</span>}
+        {validOff && !validOn && bench.map(id => <button key={id} style={action} onClick={() => setOn(id)}>{playerName(players,id)}</button>)}
+        {validOff && validOn && <button style={primary} onClick={() => {sub(off,on);choose(null)}}>Confirm: {playerName(players,on)} on for {playerName(players,off)}</button>}
+        <button style={action} onClick={() => choose(null)}>Cancel</button>
+      </div>}
 
       {scoring === "opposition" && <div style={chooser}><strong>Record a goal for the opposition?</strong><button style={primary} onClick={() => { oppGoal(); setScoring(null) }}>Confirm opposition goal</button><button style={action} onClick={() => setScoring(null)}>Cancel</button></div>}
       {scoring === "team" && (
@@ -962,6 +977,13 @@ function Live({
         </div>
       )}
 
+      <div style={two}>
+        {!atBreak && period < periods && <button style={action} onClick={() => {choose(null);endPeriod()}}>{periods === 4 ? `End Q${period}` : "Half time"}</button>}
+        <button disabled={!canUndo} style={action} onClick={undoLast}>Undo last change</button>
+      </div>
+      <details><summary style={{cursor:"pointer", padding:"14px 0"}}>Finish match</summary>
+        <button style={danger} onClick={fullTime}>Full time</button>
+      </details>
       <details><summary style={{cursor:"pointer", padding:"14px 0"}}>Pitch and formation</summary>
       <FormationPicker formations={formations} value={formation} change={changeFormation} />
       <Pitch ids={live} positions={positions} minutes={minutes} swap={swap} layout={layout} expected={expected} />
@@ -975,25 +997,6 @@ function Live({
         </div>
       )}
 
-      <h3 style={{ marginBottom: 0 }}>Substitution · OFF then ON</h3>
-      <div style={two}>
-        {live.map((id) => (
-          <button key={id} onClick={() => setOff(id)} style={{ ...row, background: off === id ? "rgba(239,68,68,.25)" : "rgba(2,6,23,.48)" }}>
-            OFF · {playerName(players, id)}
-          </button>
-        ))}
-        {bench.map((id) => (
-          <button disabled={!live.includes(off)} key={id} onClick={() => { sub(off, id); setOff("") }} style={row}>
-            ON · {playerName(players, id)}
-          </button>
-        ))}
-      </div>
-
-      <div style={three}>
-        {!atBreak && period < periods && <button style={action} onClick={endPeriod}>{periods === 4 ? `End Q${period}` : "Half time"}</button>}
-        <button style={danger} onClick={fullTime}>Full time</button>
-        <button style={action} onClick={() => setOff("")}>Clear</button>
-      </div>
     </section>
   )
 }
