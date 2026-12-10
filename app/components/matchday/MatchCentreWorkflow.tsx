@@ -555,7 +555,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
       <div style={tabsStyle}>
         {tabs.map((tabName) => (
           <button key={tabName} onClick={() => setActive(tabName)} style={active === tabName ? tabOn : tab}>
-            {tabName}
+            {tabName === "Planner" ? "Rotations" : tabName}
           </button>
         ))}
       </div>
@@ -593,6 +593,8 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
           fullTime={fullTime}
         />
       )}
+
+      {(active === "Live" || active === "Lineup") && !finished && <button type="button" style={action} onClick={() => setActive("Planner")}>{atBreak && periods === 4 ? `Review Q${period + 1} positions and bench` : "View position strengths and quarter rotations"}</button>}
 
       {scheduledMatch?.notes.trim() && (active === "Planner" || active === "Live") && (
         <TouchlineNotes key={`${key}:${period}:${atBreak}`} focusQuarter={active === "Live" && periods === 4 && period ? period + Number(atBreak) : undefined} fixtureKey={key} timeline={timeline} resolveSub={(off, on, plannedCueId) => {
