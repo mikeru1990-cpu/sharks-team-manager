@@ -3,6 +3,36 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import { buildQuarterPlan, planWarnings, readQuarterDraft, quarterRoleLabel, type QuarterPlan, type QuarterPlayer } from '../../lib/quarterPlanner'
 
+function importRotation(text: string, players: QuarterPlayer[], slots: string[]): QuarterPlan[] {
+  const codes: Record<string,string> = { back:'D', middle:'M', front:'F', sub:'S', gk:'G' }
+  const norm = (v:string) => v.trim().toLowerCase().replace(/[’']/g, "'").replace(/[‐‑–]/g, '-')
+  if (slots.join(',') !== 'GK,D1,D2,M1,M2,M3,F1') throw Error('Choose the 7v7 2-3-1 formation first.')
+  const rows = new Map<string,string[]>()
+  for (const line of text.split(/\r?\n/)) {
+    const clean = line.replace(/🔄|\*|\|/gu,' ').trim().replace(/^[-•]\s*/, '').replace(/[.]$/, '')
+    const m = clean.match(/^(.+?)[:\s]+((?:(?:back|middle|front|sub|gk)(?:\s*(?:→|->)\s*|\s+)){3}(?:back|middle|front|sub|gk))$/i)
+    if (!m) continue
+    const label = norm(m[1]), exact = players.filter(p=>norm(p.name) === label)
+    const matches = exact.length ? exact : players.filter(p=>norm(p.name).startsWith(label+' '))
+    if (matches.length !== 1) throw Error('Select the matching squad and use a unique player name for '+m[1]+'.')
+    const roles = m[2].toLowerCase().match(/back|middle|front|sub|gk/g)!.map(r=>codes[r])
+    const id = matches[0].id, old = rows.get(id)
+    if (old && old.join() !== roles.join()) throw Error('Conflicting rows for '+m[1]+'.')
+    rows.set(id,roles)
+  }
+  if (players.length !== 9 || rows.size !== 9) throw Error('Include all nine selected players, with four roles each.')
+  for (const roles of rows.values()) if (!roles.every(r=>r==='G') && (roles.includes('G') || roles.filter(r=>r==='S').length!==1)) throw Error('Use one fixed keeper and one Sub quarter per outfield player.')
+  return [0,1,2,3].map(i=>{
+    const ids=(r:string)=>Array.from(rows).filter(([,roles])=>roles[i]===r).map(([id])=>id)
+    const groups=['G','D','M','F','S'].map(ids)
+    if (groups.map(g=>g.length).join() !== '1,2,3,1,2') throw Error('Check Q'+(i+1)+': needs GK, two backs, three midfielders, one forward and two subs.')
+    return {lineup:Object.fromEntries(slots.map((slot,n)=>[slot,groups.slice(0,4).flat()[n]])),bench:groups[4]}
+  })
+}
+function journeyRole(slot?:string) {
+  return !slot ? 'Sub' : slot==='GK' ? 'GK' : /^D\d/.test(slot) ? 'Back' : /^(M|AM|DM)/.test(slot) ? 'Middle' : /^F\d/.test(slot) ? 'Front' : slot
+}
+
 type Props = {
   ratingsPending?: boolean
   players: QuarterPlayer[]; slots: string[]; storageKey: string; locked: boolean; running: boolean; finished: boolean
@@ -20,6 +50,7 @@ export default function QuarterPlanner({ players, slots, storageKey, locked, run
   const [quarter, setQuarter] = useState(0)
   const [applied, setApplied] = useState(0)
   const [message, setMessage] = useState('')
+  const [rotationText, setRotationText] = useState('')
   const [ready, setReady] = useState(false)
   useEffect(() => {
     try {
@@ -67,6 +98,16 @@ export default function QuarterPlanner({ players, slots, storageKey, locked, run
     <label>Fixed goalkeeper<select style={control} value={keeper} disabled={locked} onChange={e => { setKeeper(e.target.value); setSavedSignature('') }}><option value="">Choose goalkeeper</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
     <label>Minutes per quarter<select style={control} value={duration} disabled={locked} onChange={e => setDuration(Number(e.target.value))}>{[5,10,12,15,20,25,30].map(n => <option key={n} value={n}>{n} minutes</option>)}</select></label>
     <button style={control} disabled={!ready || locked || !keeper || ratingsPending} onClick={generate}>{plans.length ? 'Rebuild four quarters' : 'Build four quarters'}</button>
+    {!locked && <details><summary style={{padding:'10px 0'}}>Use a coach-written rotation</summary>
+      <label>Paste nine player rows, one per line, e.g. Player: Front → Back → Middle → Sub<textarea style={control} rows={6} value={rotationText} onChange={e=>setRotationText(e.target.value)} /></label>
+      <button style={control} disabled={!ready || !rotationText.trim()} onClick={()=>{
+        try {
+          const imported=importRotation(rotationText,players,slots)
+          if (plans.length && !window.confirm('Replace the saved plan with these coach-written quarters?')) return
+          setKeeper(imported[0].lineup.GK);setPlans(imported);setSavedSignature(signature);setQuarter(0);setApplied(0)
+          setMessage('Coach rotation loaded. Within each role, names fill formation slots in row order. Review the pitch positions before using Q1.')
+        } catch(e){setMessage(e instanceof Error ? e.message : 'Check the rotation rows.')}
+      }}>Load coach rotation</button></details>}
     {message && <p role="status">{message}</p>}
     {plans.length > 0 && !valid && <p role="alert">Squad or formation has changed. Rebuild the plan before using it.</p>}
     {!plans.length && locked && <p>Create a quarter plan before kick-off. Use Live for this match’s substitutions.</p>}
@@ -75,7 +116,7 @@ export default function QuarterPlanner({ players, slots, storageKey, locked, run
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 6 }}>{plans.map((_, i) => <button key={i} style={{ ...control, background: i === quarter ? '#1d4ed8' : '#1e293b' }} aria-pressed={quarter === i} onClick={() => setQuarter(i)}>Q{i + 1}</button>)}</div>
       <details open><summary>Rotation by player · Q1 to Q4</summary>
         <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left'}}><thead><tr><th>Player</th>{[1,2,3,4].map(n=><th key={n}>Q{n}</th>)}</tr></thead>
-        <tbody>{players.map(p=><tr key={p.id}><th scope="row">{p.name}</th>{plans.map((q,i)=><td key={i}>{Object.keys(q.lineup).find(slot=>q.lineup[slot]===p.id) ?? 'Bench'}</td>)}</tr>)}</tbody></table></div>
+        <tbody>{players.map(p=><tr key={p.id}><th scope="row">{p.name}</th>{plans.map((q,i)=><td key={i}>{journeyRole(Object.keys(q.lineup).find(slot=>q.lineup[slot]===p.id))}</td>)}</tr>)}</tbody></table></div>
       </details>
       <strong>Q{quarter + 1} · {quarter * duration}–{(quarter + 1) * duration} minutes</strong>
       {slots.map(slot => <label key={slot}>{slot === 'GK' ? 'Goalkeeper' : slot}<select style={control} aria-label={`Q${quarter + 1} ${slot}`} value={current.lineup[slot]} disabled={locked || slot === 'GK'} onChange={e => replace(slot, e.target.value)}>{players.filter(p => slot === 'GK' ? p.id === keeper : p.id !== keeper).map(p => <option key={p.id} value={p.id}>{p.name} · {quarterRoleLabel(p, slot)}</option>)}</select></label>)}
