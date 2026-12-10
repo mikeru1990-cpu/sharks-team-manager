@@ -6,7 +6,9 @@ import { buildQuarterPlan, planWarnings, readQuarterDraft, quarterRoleLabel, typ
 function importRotation(text: string, players: QuarterPlayer[], slots: string[]): QuarterPlan[] {
   const codes: Record<string,string> = { back:'D', middle:'M', front:'F', sub:'S', gk:'G' }
   const norm = (v:string) => v.trim().toLowerCase().replace(/[’']/g, "'").replace(/[‐‑–]/g, '-')
-  if (slots.join(',') !== 'GK,D1,D2,M1,M2,M3,F1') throw Error('Choose the 7v7 2-3-1 formation first.')
+  const groupsBySlot = slots.map(slot => slot === 'GK' ? 'G' : /^D\d+$/.test(slot) ? 'D' : /^(M|DM|AM)\d+$/.test(slot) ? 'M' : /^F\d+$/.test(slot) ? 'F' : '')
+  if (groupsBySlot.includes('') || groupsBySlot.filter(g=>g==='G').length !== 1) throw Error('Choose a formation with one goalkeeper and recognised outfield positions.')
+  if (players.length < slots.length) throw Error('Select at least '+slots.length+' players in Squad.')
   const rows = new Map<string,string[]>()
   for (const line of text.split(/\r?\n/)) {
     const clean = line.replace(/🔄|\*|\|/gu,' ').trim().replace(/^[-•]\s*/, '').replace(/[.]$/, '')
@@ -20,13 +22,17 @@ function importRotation(text: string, players: QuarterPlayer[], slots: string[])
     if (old && old.join() !== roles.join()) throw Error('Conflicting rows for '+m[1]+'.')
     rows.set(id,roles)
   }
-  if (players.length !== 9 || rows.size !== 9) throw Error('Include all nine selected players, with four roles each.')
-  for (const roles of rows.values()) if (!roles.every(r=>r==='G') && (roles.includes('G') || roles.filter(r=>r==='S').length!==1)) throw Error('Use one fixed keeper and one Sub quarter per outfield player.')
+  if (rows.size !== players.length) throw Error('Include all '+players.length+' selected players, with four roles each.')
+  for (const roles of rows.values()) if (roles.includes('G') && !roles.every(r=>r==='G')) throw Error('Keep the same goalkeeper in all four quarters.')
   return [0,1,2,3].map(i=>{
     const ids=(r:string)=>Array.from(rows).filter(([,roles])=>roles[i]===r).map(([id])=>id)
-    const groups=['G','D','M','F','S'].map(ids)
-    if (groups.map(g=>g.length).join() !== '1,2,3,1,2') throw Error('Check Q'+(i+1)+': needs GK, two backs, three midfielders, one forward and two subs.')
-    return {lineup:Object.fromEntries(slots.map((slot,n)=>[slot,groups.slice(0,4).flat()[n]])),bench:groups[4]}
+    const lineup: Record<string,string> = {}
+    for (const [code,label] of [['G','goalkeeper'],['D','back'],['M','middle'],['F','front']]) {
+      const available=ids(code), positions=slots.filter((_,n)=>groupsBySlot[n]===code)
+      if (available.length !== positions.length) throw Error('Check Q'+(i+1)+': expected '+positions.length+' '+label+', found '+available.length+'.')
+      positions.forEach((slot,n)=>{lineup[slot]=available[n]})
+    }
+    return {lineup, bench:ids('S')}
   })
 }
 function journeyRole(slot?:string) {
@@ -95,11 +101,12 @@ export default function QuarterPlanner({ players, slots, storageKey, locked, run
   return <section style={card} aria-label="Four-quarter planner">
     <h2 style={{ margin: 0 }}>Four-quarter planner</h2>
     <p style={{ margin: 0, color: '#cbd5e1' }}>Changes between quarters. Goalkeeper stays on. Outfield time is balanced first; saved coach ratings guide positions, with preferred roles as fallback. Season minutes are not used yet.</p>
+    <strong>{players.length} selected · {slots.length} on pitch · {players.length >= slots.length ? (players.length - slots.length)+' on the bench each quarter' : 'Select '+(slots.length-players.length)+' more in Squad'}</strong>
     <label>Fixed goalkeeper<select style={control} value={keeper} disabled={locked} onChange={e => { setKeeper(e.target.value); setSavedSignature('') }}><option value="">Choose goalkeeper</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
     <label>Minutes per quarter<select style={control} value={duration} disabled={locked} onChange={e => setDuration(Number(e.target.value))}>{[5,10,12,15,20,25,30].map(n => <option key={n} value={n}>{n} minutes</option>)}</select></label>
-    <button style={control} disabled={!ready || locked || !keeper || ratingsPending} onClick={generate}>{plans.length ? 'Rebuild four quarters' : 'Build four quarters'}</button>
+    <button style={control} disabled={!ready || locked || !keeper || ratingsPending || players.length < slots.length} onClick={generate}>{plans.length ? 'Rebuild four quarters' : 'Build four quarters'}</button>
     {!locked && <details><summary style={{padding:'10px 0'}}>Use a coach-written rotation</summary>
-      <label>Paste nine player rows, one per line, e.g. Player: Front → Back → Middle → Sub<textarea style={control} rows={6} value={rotationText} onChange={e=>setRotationText(e.target.value)} /></label>
+      <label>Paste one row for each of your {players.length} selected players, one per line, e.g. Player: Front → Back → Middle → Sub<textarea style={control} rows={6} value={rotationText} onChange={e=>setRotationText(e.target.value)} /></label>
       <button style={control} disabled={!ready || !rotationText.trim()} onClick={()=>{
         try {
           const imported=importRotation(rotationText,players,slots)
