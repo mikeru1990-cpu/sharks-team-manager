@@ -105,6 +105,14 @@ function plannedTiming(item: TimelineEvent) {
   } catch { return "" }
 }
 
+function periodClock(seconds: number, start: number | null, totalMinutes: number, periods: number) {
+  if (start === null || totalMinutes === 0) return null
+  const remaining = totalMinutes * 60 / periods - Math.max(0, seconds - start)
+  const value = Math.abs(remaining)
+  const display = Math.floor(value / 60) + ":" + String(value % 60).padStart(2, "0")
+  return remaining > 0 ? display + " left" : remaining === 0 ? "Time reached" : display + " over"
+}
+
 function TouchlineNotes({ notes, minute, focusQuarter, fixtureKey, timeline, resolveSub }: { focusQuarter?: number; notes: string; minute?: number; fixtureKey: string; timeline: TimelineEvent[]; resolveSub: (off: string, on: string, plannedCueId: string) => (() => void) | undefined }) {
   const quarters = notes.split(/\r?\n/).map(line => line.trim().match(/^Q([1-4]):\s*(.+)$/i)).filter((row): row is RegExpMatchArray => row !== null)
   const [choice, choose] = useState(String(focusQuarter ?? ""))
@@ -181,6 +189,8 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
   const [seconds, setSeconds] = useState(0)
   const [running, setRunning] = useState(false)
   const [periods, setPeriods] = useState<2 | 4>(4)
+  const [matchMinutes, setMatchMinutes] = useState(60)
+  const [periodStart, setPeriodStart] = useState<number | null>(0)
   const [atBreak, setAtBreak] = useState(false)
   const [period, setPeriod] = useState(0)
   const [home, setHome] = useState(0)
@@ -242,6 +252,8 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
       setMinutes(saved?.minutes ?? {})
       setTimeline(saved?.timeline ?? [])
       setSeconds(saved?.seconds ?? 0)
+      setMatchMinutes([0, 40, 50, 60, 70, 80, 90].includes(saved?.matchMinutes) ? saved.matchMinutes : saved?.period > 0 ? 0 : 60)
+      setPeriodStart(Number.isInteger(saved?.periodStart) && saved.periodStart >= 0 && saved.periodStart <= saved.seconds ? saved.periodStart : (saved?.period ?? 0) <= 1 ? 0 : null)
       const legacyBreak = saved && saved.periods === undefined && saved.period === 2 && !saved.finished && Array.isArray(saved.timeline) && saved.timeline.find((entry: TimelineEvent) => entry?.label === 'Half time' || entry?.label === 'Second half started')?.label === 'Half time'
       setPeriod(legacyBreak ? 1 : saved?.period ?? 0)
       setAtBreak(Boolean(legacyBreak || saved?.atBreak))
@@ -268,10 +280,10 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
     if (!loaded) return
     try { localStorage.setItem(
       key,
-      JSON.stringify({ format, selected, starters, live, formation, positions, minutes, timeline, seconds, period, periods, atBreak, home, away, finished }),
+      JSON.stringify({ format, selected, starters, live, formation, positions, minutes, timeline, seconds, period, periods, atBreak, matchMinutes, periodStart, home, away, finished }),
     ); setSaveError(false) }
     catch { setSaveError(true) }
-  }, [loaded, format, selected, starters, live, formation, positions, minutes, timeline, seconds, period, periods, atBreak, home, away, finished, saveRetry])
+  }, [loaded, format, selected, starters, live, formation, positions, minutes, timeline, seconds, period, periods, atBreak, matchMinutes, periodStart, home, away, finished, saveRetry])
 
   useEffect(() => {
     if (!loaded) return
@@ -384,6 +396,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
     setHome(0)
     setAway(0)
     setSeconds(0)
+    setPeriodStart(0)
     setMinutes({})
     setTimeline([kickoffEvent])
     setUndo(null)
@@ -453,6 +466,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
   function startNextPeriod() {
     if (finished || !atBreak || period < 1 || period >= periods) return
     setUndo(null)
+    setPeriodStart(seconds)
     setPeriod(period + 1)
     setAtBreak(false)
     setRunning(true)
@@ -564,6 +578,9 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
             <strong>{required} on pitch</strong>
           </div>
           <FormatPicker value={format} change={handleFormatChange} disabled={selectionLocked} />
+          <label style={{display:"block", marginBottom:12}}>Match length <select disabled={selectionLocked} value={matchMinutes} onChange={e => setMatchMinutes(Number(e.target.value))}>
+            {[0, 40, 50, 60, 70, 80, 90].map(n => <option key={n} value={n}>{n ? n + " minutes" : "Clock only"}</option>)}
+          </select></label>
           <label>Match periods <select disabled={selectionLocked} value={periods} onChange={e => setPeriods(e.target.value === "4" ? 4 : 2)}><option value={4}>4 quarters</option><option value={2}>2 halves</option></select></label>
           <div style={summaryStrip}>
             <span>{config.label}</span>
@@ -703,6 +720,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
       {active === "Live" && matchUnderway && (
         <Live
           clock={clock}
+          remaining={periodClock(seconds, periodStart, matchMinutes, periods)}
           running={running}
           setRunning={setRunning}
           home={home}
@@ -854,7 +872,7 @@ function Pitch({
 }
 
 function Live({
-  clock,
+  clock, remaining,
   running,
   setRunning,
   home,
@@ -881,6 +899,7 @@ function Live({
   atBreak, periods, endPeriod, startNextPeriod,
   fullTime,
 }: {
+  remaining: string | null
   clock: string
   running: boolean
   setRunning: (value: boolean) => void
@@ -921,6 +940,7 @@ function Live({
         <div>
           <small style={eyebrow}>{format} · {formation}</small>
           <h2 style={{ margin: "3px 0 0" }}>{clock} · {home}-{away}</h2>
+          {remaining && <strong>{atBreak ? "Break after " : ""}{periods === 4 ? "Q" : "Half "}{period}{!atBreak && " · " + remaining}</strong>}
         </div>
         <button style={primary} onClick={atBreak ? startNextPeriod : () => setRunning(!running)}>{atBreak ? (periods === 4 ? `Start Q${period + 1}` : "Start second half") : running ? "Pause" : "Resume"}</button>
       </div>
