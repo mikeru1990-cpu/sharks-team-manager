@@ -39,6 +39,38 @@ function journeyRole(slot?:string) {
   return !slot ? 'Sub' : slot==='GK' ? 'GK' : /^D\d/.test(slot) ? 'Back' : /^(M|AM|DM)/.test(slot) ? 'Middle' : /^F\d/.test(slot) ? 'Front' : slot
 }
 
+function previewSwap(plans:QuarterPlan[], index:number, first:string, second:string, players:QuarterPlayer[], duration:number) {
+  const q=plans[index]
+  if (!q || first===second || [first,second].includes(q.lineup.GK)) return null
+  const role=(id:string)=>Object.keys(q.lineup).find(slot=>q.lineup[slot]===id)
+  const a=role(first), b=role(second)
+  if ((!a && !b) || (!a && !q.bench.includes(first)) || (!b && !q.bench.includes(second))) return null
+  const swap=(id:string)=>id===first?second:id===second?first:id
+  const lineup=Object.fromEntries(Object.entries(q.lineup).map(([slot,id])=>[slot,swap(id)]))
+  const next=plans.map((plan,i)=>i===index?{lineup,bench:q.bench.map(swap)}:plan)
+  const lines=['Q'+(index+1)+' · Review swap']
+  let delta=0, complete=true
+  for (const id of [first,second]) {
+    const p=players.find(player=>player.id===id)
+    if (!p) return null
+    const from=role(id), to=role(swap(id))
+    const total=next.filter(plan=>Object.values(plan.lineup).includes(id)).length*duration
+    const label=(slot?:string)=>slot?journeyRole(slot)+' ('+slot+')':'Sub'
+    lines.push(p.name+': '+label(from)+' → '+label(to)+' · '+total+' min')
+    if (total<2*duration) lines.push('Below '+2*duration+' min. Fix before applying the plan.')
+    const rating=to?p.slotRatings?.[to]:null
+    if (to && rating!=null && rating<=2) lines.push(quarterRoleLabel(p,to))
+    if (from) {
+      const old=p.slotRatings?.[from], replacement=players.find(player=>player.id===swap(id))?.slotRatings?.[from]
+      if (old==null || replacement==null) complete=false
+      else delta+=replacement-old
+    }
+  }
+  lines.push(complete?'Position ratings: '+(delta>0?'+':'')+delta+' overall.':'Missing ratings — check position fit.')
+  lines.push('Save this swap to the draft?')
+  return {next,summary:lines.join('\n')}
+}
+
 type Props = {
   matchMinutes?: number
   ratingsPending?: boolean
@@ -86,18 +118,37 @@ export default function QuarterPlanner({ matchMinutes, players, slots, storageKe
       setPlans(buildQuarterPlan(players, slots, keeper)); setSavedSignature(signature); setApplied(0); setQuarter(0); setMessage('Plan created. Review positions and playing time before using it.')
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not create the plan.') }
   }
-  function replace(slot: string, id: string) {
+  const [pick,setPick] = useState<{index:number; id:string; plan:QuarterPlan} | null>(null)
+  function review(index:number, first:string, second:string) {
+    setPick(null)
+    if (locked || !valid || finished || running) return
+    const change = previewSwap(plans,index,first,second,players,duration)
+    if (!change) return
+    if (!window.confirm(change.summary)) return
+    setQuarter(index)
     setApplied(0)
-    setMessage('Plan adjusted. Use Q1 again before kick-off.')
-    setPlans(current => current.map((q, i) => {
-      if (i !== quarter) return q
-      const lineup = { ...q.lineup }
-      const previous = lineup[slot]
-      const other = Object.keys(lineup).find(s => lineup[s] === id)
-      lineup[slot] = id
-      if (other) lineup[other] = previous
-      return { lineup, bench: players.filter(p => !Object.values(lineup).includes(p.id)).map(p => p.id) }
-    }))
+    setMessage('Q'+(index+1)+' adjusted. Use Q1 again before kick-off.')
+    setPlans(change.next)
+  }
+  function token(index:number,id:string) {
+    const plan=plans[index]
+    const fixed=locked || running || finished || id===keeper
+    const selected=pick?.plan===plan && pick.id===id
+    const substitute=plan.bench.includes(id)
+    return <button type="button" key={id} disabled={fixed} draggable={!fixed}
+      aria-label={'Q'+(index+1)+' '+name(id)+(substitute?' substitute':'')} aria-pressed={selected}
+      onClick={()=>{
+        setQuarter(index)
+        if (pick?.plan===plan) review(index,pick.id,id)
+        else setPick({index,id,plan})
+      }}
+      onDragStart={e=>{e.dataTransfer.setData('text/plain','rotation'); e.dataTransfer.effectAllowed='move'; setPick({index,id,plan})}}
+      onDragOver={e=>{if(!fixed && pick?.plan===plan) e.preventDefault()}}
+      onDragEnd={()=>setPick(null)}
+      onDrop={e=>{e.preventDefault(); if(!fixed && pick?.plan===plan) review(index,pick.id,id)}}
+      style={{minHeight:44,minWidth:0,border:selected?'3px solid white':'1px solid transparent',background:selected?'#2563eb':id===keeper?'#fee293':substitute?'#344762':'#f1f5ff',color:selected||substitute?'white':'#102039',padding:'5px 6px',borderRadius:8,fontSize:13,fontWeight:700,overflowWrap:'anywhere',cursor:fixed?'default':'grab'}}>
+      {shortName(id)}
+    </button>
   }
   const warnings = valid ? planWarnings(plans, players, slots, keeper) : []
   const current = plans[quarter]
@@ -134,25 +185,26 @@ export default function QuarterPlanner({ matchMinutes, players, slots, storageKe
         {short.length ? 'Below half a game: '+short.map(p=>p.name).join(', ')+'. Adjust before applying.' : '✓ Everyone planned for at least '+duration*2+' min'}
       </div>
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,285px),1fr))',gap:10}}>
-        {plans.map((q,i)=><button type="button" key={i} aria-pressed={quarter===i} onClick={()=>setQuarter(i)}
+        {!locked && <small style={{gridColumn:'1/-1'}}>Tap two names or drag one onto another within a quarter. Tap the selected name again to cancel. The keeper stays fixed.</small>}
+        {plans.map((q,i)=><div key={i}
           style={{...control,padding:10,border:quarter===i?'2px solid #93c5fd':'2px solid #334155',background:'#102039'}}>
-          <span style={{display:'flex',justifyContent:'space-between',marginBottom:8}}><b>Q{i+1}{i===0?' · Starting side':''}</b>{stamp(i*duration)}–{stamp((i+1)*duration)}</span>
+          <button type="button" aria-pressed={quarter===i} onClick={()=>{setQuarter(i);setPick(null)}} style={{...control,display:'flex',justifyContent:'space-between',marginBottom:8}}><b>Q{i+1}{i===0?' · Starting side':''}</b>{stamp(i*duration)}–{stamp((i+1)*duration)}</button>
           <span style={{display:'grid',gap:10,padding:'12px 4px',border:'1px solid #6ba894',borderRadius:8,background:'linear-gradient(#13594a 49.5%,#6ba894 50%,#13594a 50.5%)'}}>
             {Array.from(new Set(slots.map(slot=>slot.replace(/\d+$/,'')))).reverse().map(line=>
               <span key={line} style={{display:'flex',justifyContent:'space-evenly',gap:3}}>
                 {slots.filter(slot=>slot.replace(/\d+$/,'')===line).map(slot=>
-                  <span key={slot} style={{background:slot==='GK'?'#fee293':'#f1f5ff',color:'#102039',padding:'5px 6px',borderRadius:7,fontSize:13,fontWeight:700,overflowWrap:'anywhere'}}>{shortName(q.lineup[slot])}</span>)}
+                  token(i,q.lineup[slot]))}
               </span>)}
           </span>
-          <span style={{display:'block',marginTop:8,textAlign:'left',fontSize:14}}>Subs: {q.bench.map(shortName).join(' · ') || 'None'}</span>
-        </button>)}
+          <span style={{display:'block',marginTop:8,textAlign:'left',fontSize:14}}>Subs: {q.bench.length?q.bench.map(id=>token(i,id)):'None'}</span>
+        </div>)}
       </div>
       <details open><summary>Rotation by player · Q1 to Q4</summary>
         <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left'}}><thead><tr><th>Player · min</th>{[1,2,3,4].map(n=><th key={n}>Q{n}</th>)}</tr></thead>
         <tbody>{players.map(p=><tr key={p.id}><th scope="row" style={{color:played(p.id)<2?"#fcd34d":"white"}}>{shortName(p.id)} · {played(p.id)*duration}</th>{plans.map((q,i)=><td key={i}>{journeyRole(Object.keys(q.lineup).find(slot=>q.lineup[slot]===p.id))}</td>)}</tr>)}</tbody></table></div>
       </details>
       <strong>Q{quarter + 1} · {stamp(quarter * duration)}–{stamp((quarter + 1) * duration)}</strong>
-      {slots.map(slot => <label key={slot}>{slot === 'GK' ? 'Goalkeeper' : slot}<select style={control} aria-label={`Q${quarter + 1} ${slot}`} value={current.lineup[slot]} disabled={locked || slot === 'GK'} onChange={e => replace(slot, e.target.value)}>{players.filter(p => slot === 'GK' ? p.id === keeper : p.id !== keeper).map(p => <option key={p.id} value={p.id}>{p.name} · {quarterRoleLabel(p, slot)}</option>)}</select></label>)}
+      {slots.map(slot => <label key={slot}>{slot === 'GK' ? 'Goalkeeper' : slot}<select style={control} aria-label={`Q${quarter + 1} ${slot}`} value={current.lineup[slot]} disabled={locked || slot === 'GK'} onChange={e => review(quarter,current.lineup[slot],e.target.value)}>{players.filter(p => slot === 'GK' ? p.id === keeper : p.id !== keeper).map(p => <option key={p.id} value={p.id}>{p.name} · {quarterRoleLabel(p, slot)}</option>)}</select></label>)}
       <strong>Bench · {current.bench.length}</strong><p style={{ margin: 0 }}>{current.bench.map(name).join(' · ') || 'No substitutes'}</p>
       {quarter > 0 && <p>Coming on: {Object.values(current.lineup).filter(id => plans[quarter - 1].bench.includes(id)).map(name).join(' · ') || 'None'}<br/>Coming off: {current.bench.filter(id => Object.values(plans[quarter - 1].lineup).includes(id)).map(name).join(' · ') || 'None'}</p>}
       <button style={control} disabled={short.length>0 || finished || running || (!locked && quarter !== 0) || (locked && (applied < 1 || quarter + 1 !== applied + 1))} onClick={() => {
