@@ -48,24 +48,37 @@ export function roleFit(player: QuarterPlayer, slot: string) {
   if (roleGroup(player.primaryPosition) === group) return 2
   return player.secondaryPositions.some(p => roleGroup(p) === group) ? 1 : 0
 }
+export function preferredStriker(p: QuarterPlayer, slot: string) {
+  if (roleGroup(slot) !== 'FWD') return false
+  const rating = p.slotRatings?.[slot]
+  return rating != null ? rating >= 4 : roleFit(p, slot) > 0
+}
 // Optimise role fit across the whole selected side, instead of filling slots greedily.
 function assignRoles(players: QuarterPlayer[], slots: string[], experience: Map<string, Set<string>>) {
-  const memo = new Map<number, { score: number; ids: string[] }>()
-  function solve(mask: number): { score: number; ids: string[] } {
+  const memo = new Map<number, { starters: number; coverFit: number; score: number; ids: string[] }>()
+  function solve(mask: number): { starters: number; coverFit: number; score: number; ids: string[] } {
     const index = mask.toString(2).replace(/0/g, '').length
-    if (index === slots.length) return { score: 0, ids: [] }
+    if (index === slots.length) return { starters: 0, coverFit: 0, score: 0, ids: [] }
     const cached = memo.get(mask); if (cached) return cached
-    let best = { score: -Infinity, ids: [] as string[] }
+    let best = { starters: -1, coverFit: 0, score: -Infinity, ids: [] as string[] }
     players.forEach((p, i) => {
       if (mask & (1 << i)) return
       if (p.slotRatings?.[slots[index]] === 0) return
       const rest = solve(mask | (1 << i))
+      if (!Number.isFinite(rest.score)) return
       const slot = slots[index], group = roleGroup(slot)
       const tried = experience.get(p.id)
-      const suitable = (p.slotRatings?.[slot] ?? 0) >= 3
+      const preferred = preferredStriker(p, slot)
+      const starters = rest.starters + Number(preferred)
+      const coverFit = rest.coverFit + (group === 'FWD' && !preferred ? roleFit(p, slot) : 0)
+      const suitable = group === 'FWD' ? preferred : (p.slotRatings?.[slot] ?? 0) >= 3
       const development = suitable && tried?.size && !tried.has(group) ? (group === 'DEF' ? 14 : 12) : 0
       const score = roleFit(p, slot) + development + rest.score
-      if (score > best.score) best = { score, ids: [p.id, ...rest.ids] }
+      // Keep first choices ahead of cover, then choose the best cover before rewarding variety.
+      if (starters > best.starters || (starters === best.starters &&
+          (coverFit > best.coverFit || (coverFit === best.coverFit && score > best.score)))) {
+        best = { starters, coverFit, score, ids: [p.id, ...rest.ids] }
+      }
     })
     memo.set(mask, best); return best
   }
@@ -81,10 +94,10 @@ export function buildQuarterPlan(players: QuarterPlayer[], slots: string[], keep
   const fieldSlots = slots.filter(s => s !== 'GK')
   if (outfield.length > 2 * fieldSlots.length) throw Error('Too many players for half a game each with a fixed goalkeeper. Reduce the squad or change format.')
   if (players.find(p=>p.id===keeper)?.slotRatings?.GK === 0) throw Error('Choose a goalkeeper who is not rated Avoid.')
-  const threats = new Set(outfield.filter(p=>fieldSlots.some(s=>roleGroup(s)==='FWD' && (p.slotRatings?.[s] ?? 0)>=4)).map(p=>p.id))
+  const threats = new Set(outfield.filter(p=>fieldSlots.some(s=>preferredStriker(p, s))).map(p=>p.id))
   // Cycle through the bench in order. No consecutive rests and at most one quarter difference.
   const rests = outfield.length - fieldSlots.length
-  let best: QuarterPlan[] | undefined, bestScore = -Infinity
+  let best: QuarterPlan[] | undefined, bestScore = -Infinity, fewestCovers = Infinity
   const order = [...outfield].sort((a,b)=>a.id.localeCompare(b.id))
   let seed = 37
   const attempts = rests === 0 ? 1 : fieldSlots.length <= 6 ? 80 : 8
@@ -94,6 +107,7 @@ export function buildQuarterPlan(players: QuarterPlayer[], slots: string[], keep
       const k = Math.floor(seed / 4294967296 * (n+1))
       ;[order[n], order[k]] = [order[k], order[n]]
     }
+    let covers = 0
     const experience = new Map(outfield.map(p => [p.id, new Set<string>()]))
     const plans: QuarterPlan[] = [], strengths:number[] = [], attack:number[] = []
     for (let q=0;q<4;q++) {
@@ -106,6 +120,7 @@ export function buildQuarterPlan(players: QuarterPlayer[], slots: string[], keep
       for (const slot of fieldSlots) {
         const p = side.find(p=>p.id===assigned[slot])!
         experience.get(p.id)!.add(roleGroup(slot))
+        if (roleGroup(slot) === 'FWD' && !preferredStriker(p, slot)) covers++
         strength += roleFit(p,slot)
       }
       strengths.push(strength)
@@ -116,7 +131,9 @@ export function buildQuarterPlan(players: QuarterPlayer[], slots: string[], keep
     const score = strengths.reduce((a,b)=>a+b,0) + 3*Math.min(...strengths)
       - 40*(Math.max(...attack)-Math.min(...attack))
       + 6*Array.from(experience.values()).reduce((n,roles)=>n+roles.size,0)
-    if (score>bestScore) {best=plans; bestScore=score}
+    if (covers < fewestCovers || (covers === fewestCovers && score > bestScore)) {
+      best = plans; bestScore = score; fewestCovers = covers
+    }
   }
   if (!best) throw Error('No suitable rotation found. Review the squad and position ratings.')
   return best
