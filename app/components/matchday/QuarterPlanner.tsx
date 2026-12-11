@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState, type CSSProperties } from 'react'
-import { preferredStriker, roleGroup, buildQuarterPlan, planWarnings, readQuarterDraft, quarterRoleLabel, type QuarterPlan, type QuarterPlayer } from '../../lib/quarterPlanner'
+import { spineReview, type PitchLayout, preferredStriker, roleGroup, buildQuarterPlan, planWarnings, readQuarterDraft, quarterRoleLabel, type QuarterPlan, type QuarterPlayer } from '../../lib/quarterPlanner'
 
 function importRotation(text: string, players: QuarterPlayer[], slots: string[]): QuarterPlan[] {
   const codes: Record<string,string> = { back:'D', middle:'M', front:'F', sub:'S', gk:'G' }
@@ -39,7 +39,7 @@ function journeyRole(slot?:string) {
   return !slot ? 'Sub' : slot==='GK' ? 'GK' : /^D\d/.test(slot) ? 'Back' : /^(M|AM|DM)/.test(slot) ? 'Middle' : /^F\d/.test(slot) ? 'Front' : slot
 }
 
-function previewSwap(plans:QuarterPlan[], index:number, first:string, second:string, players:QuarterPlayer[], duration:number) {
+function previewSwap(plans:QuarterPlan[], index:number, first:string, second:string, players:QuarterPlayer[], duration:number, layout:PitchLayout) {
   const q=plans[index]
   if (!q || first===second || [first,second].includes(q.lineup.GK)) return null
   const role=(id:string)=>Object.keys(q.lineup).find(slot=>q.lineup[slot]===id)
@@ -67,12 +67,17 @@ function previewSwap(plans:QuarterPlan[], index:number, first:string, second:str
       else delta+=replacement-old
     }
   }
+  const before = spineReview(q.lineup,players,layout)
+  spineReview(lineup,players,layout).forEach((line,i)=>{
+    if (line.tier < before[i].tier) lines.push(line.label + (line.tier ? ': now relying on cover.' : ': no competent anchor. Review this swap.'))
+  })
   lines.push(complete?'Position ratings: '+(delta>0?'+':'')+delta+' overall.':'Missing ratings — check position fit.')
   lines.push('Save this swap to the draft?')
   return {next,summary:lines.join('\n')}
 }
 
 type Props = {
+  layout?: PitchLayout
   matchMinutes?: number
   ratingsPending?: boolean
   players: QuarterPlayer[]; slots: string[]; storageKey: string; locked: boolean; running: boolean; finished: boolean
@@ -80,7 +85,7 @@ type Props = {
 }
 const card: CSSProperties = { padding: 16, borderRadius: 16, border: '1px solid #334155', background: '#0f172a', display: 'grid', gap: 12 }
 const control: CSSProperties = { minHeight: 44, padding: 10, borderRadius: 10, background: '#1e293b', color: 'white', border: '1px solid #64748b', width: '100%', fontSize: 16 }
-export default function QuarterPlanner({ matchMinutes, players, slots, storageKey, locked, running, finished, onApply, ratingsPending = false }: Props) {
+export default function QuarterPlanner({ layout = [], matchMinutes, players, slots, storageKey, locked, running, finished, onApply, ratingsPending = false }: Props) {
   const signature = JSON.stringify([players.map(p => [p.id, p.primaryPosition, p.secondaryPositions]).sort(), slots])
   const key = `${storageKey}:quarters-v1`
   const [keeper, setKeeper] = useState(players.find(p => p.primaryPosition === 'GK')?.id ?? '')
@@ -116,14 +121,14 @@ export default function QuarterPlanner({ matchMinutes, players, slots, storageKe
   function generate() {
     try {
       if (plans.length && !window.confirm('Replace the saved four-quarter plan?')) return
-      setPlans(buildQuarterPlan(players, slots, keeper)); setSavedSignature(signature); setApplied(0); setQuarter(0); setMessage('Plan created. Review positions and playing time before using it.')
+      setPlans(buildQuarterPlan(players, slots, keeper, layout)); setSavedSignature(signature); setApplied(0); setQuarter(0); setMessage('Plan created. Review positions and playing time before using it.')
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not create the plan.') }
   }
   const [pick,setPick] = useState<{index:number; id:string; plan:QuarterPlan} | null>(null)
   function review(index:number, first:string, second:string) {
     setPick(null)
     if (locked || !valid || finished || running) return
-    const change = previewSwap(plans,index,first,second,players,duration)
+    const change = previewSwap(plans,index,first,second,players,duration,layout)
     if (!change) return
     if (!window.confirm(change.summary)) return
     setQuarter(index)
@@ -163,7 +168,7 @@ export default function QuarterPlanner({ matchMinutes, players, slots, storageKe
   }
   return <section style={card} aria-label="Four-quarter planner">
     <h2 style={{ margin: 0 }}>Four-quarter planner</h2>
-    <p style={{ margin: 0, color: '#cbd5e1' }}>Minimum: {duration*2} min each. The keeper stays on. We compare lineups for position strengths, attacking cover and variety.</p>
+    <p style={{ margin: 0, color: '#cbd5e1' }}>Minimum: {duration*2} min each. The keeper stays on. Aim for one strong defender and one strong central midfielder each quarter. Amber shows cover or a position to review.</p>
     <strong>{players.length} selected · {slots.length} on pitch · {players.length >= slots.length ? (players.length - slots.length)+' on the bench each quarter' : 'Select '+(slots.length-players.length)+' more in Squad'}</strong>
     {!!forwards.length && !ratingsPending && <div style={{color:'#e2e8f0'}}>
       <strong>First-choice strikers: </strong>{preferred.map(p=>shortName(p.id)).join(', ') || 'None selected — check ratings'}
@@ -203,6 +208,10 @@ export default function QuarterPlanner({ matchMinutes, players, slots, storageKe
                   token(i,q.lineup[slot]))}
               </span>)}
           </span>
+          {!ratingsPending && spineReview(q.lineup,players,layout).map(line=>
+            <span key={line.label} style={{display:'block',textAlign:'left',fontSize:13,background:line.tier===2?'#dcfce7':'#fef3c7',color:line.tier===2?'#14532d':'#78350f',padding:6,borderRadius:6,marginTop:4}}>
+              <strong>{line.label}</strong> · {line.id && shortName(line.id)} · {line.rating==null?'Unrated':line.rating+'/5'}{line.tier===2?'':line.tier===1?' · Cover':' · Review'}
+            </span>)}
           {!ratingsPending && forwards.map(slot=>{
             const p = players.find(player=>player.id===q.lineup[slot])
             return p && !preferredStriker(p,slot) ? <strong key={slot} style={{display:'block',background:'#fef3c7',color:'#78350f',padding:6,borderRadius:6}}>Striker cover: {shortName(p.id)} · {quarterRoleLabel(p,slot)}</strong> : null
