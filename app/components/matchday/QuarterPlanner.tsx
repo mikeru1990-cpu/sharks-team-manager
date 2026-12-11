@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState, type CSSProperties } from 'react'
-import { buildQuarterPlan, planWarnings, readQuarterDraft, quarterRoleLabel, type QuarterPlan, type QuarterPlayer } from '../../lib/quarterPlanner'
+import { preferredStriker, roleGroup, buildQuarterPlan, planWarnings, readQuarterDraft, quarterRoleLabel, type QuarterPlan, type QuarterPlayer } from '../../lib/quarterPlanner'
 
 function importRotation(text: string, players: QuarterPlayer[], slots: string[]): QuarterPlan[] {
   const codes: Record<string,string> = { back:'D', middle:'M', front:'F', sub:'S', gk:'G' }
@@ -59,6 +59,7 @@ function previewSwap(plans:QuarterPlan[], index:number, first:string, second:str
     lines.push(p.name+': '+label(from)+' → '+label(to)+' · '+total+' min')
     if (total<2*duration) lines.push('Below '+2*duration+' min. Fix before applying the plan.')
     const rating=to?p.slotRatings?.[to]:null
+    if (to && roleGroup(to)==='FWD' && !preferredStriker(p,to)) lines.push(p.name+' would be cover at striker. Check before saving.')
     if (to && rating!=null && rating<=2) lines.push(quarterRoleLabel(p,to))
     if (from) {
       const old=p.slotRatings?.[from], replacement=players.find(player=>player.id===swap(id))?.slotRatings?.[from]
@@ -150,6 +151,8 @@ export default function QuarterPlanner({ matchMinutes, players, slots, storageKe
       {shortName(id)}
     </button>
   }
+  const forwards = slots.filter(s=>roleGroup(s)==='FWD')
+  const preferred = players.filter(p=>p.id!==keeper && forwards.some(s=>preferredStriker(p,s)))
   const warnings = valid ? planWarnings(plans, players, slots, keeper) : []
   const current = plans[quarter]
   const played = (id:string) => plans.filter(q=>Object.values(q.lineup).includes(id)).length
@@ -162,6 +165,10 @@ export default function QuarterPlanner({ matchMinutes, players, slots, storageKe
     <h2 style={{ margin: 0 }}>Four-quarter planner</h2>
     <p style={{ margin: 0, color: '#cbd5e1' }}>Minimum: {duration*2} min each. The keeper stays on. We compare lineups for position strengths, attacking cover and variety.</p>
     <strong>{players.length} selected · {slots.length} on pitch · {players.length >= slots.length ? (players.length - slots.length)+' on the bench each quarter' : 'Select '+(slots.length-players.length)+' more in Squad'}</strong>
+    {!!forwards.length && !ratingsPending && <div style={{color:'#e2e8f0'}}>
+      <strong>First-choice strikers: </strong>{preferred.map(p=>shortName(p.id)).join(', ') || 'None selected — check ratings'}
+      <small style={{display:'block'}}>4–5/5 first. Where unrated, we use listed positions. Others cover gaps in the rotation.</small>
+    </div>}
     <label>Fixed goalkeeper<select style={control} value={keeper} disabled={locked} onChange={e => { setKeeper(e.target.value); setSavedSignature('') }}><option value="">Choose goalkeeper</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
     {matchMinutes ? <span>{matchMinutes} min · 4 × {stamp(duration)}</span> : <label>Minutes per quarter<select style={control} value={duration} disabled={locked} onChange={e => setDuration(Number(e.target.value))}>{[5,10,12,15,20,25,30].map(n => <option key={n} value={n}>{n} minutes</option>)}</select></label>}
     <button style={control} disabled={!ready || locked || !keeper || ratingsPending || players.length < slots.length} onClick={generate}>{plans.length ? 'Rebuild four quarters' : 'Build four quarters'}</button>
@@ -196,6 +203,10 @@ export default function QuarterPlanner({ matchMinutes, players, slots, storageKe
                   token(i,q.lineup[slot]))}
               </span>)}
           </span>
+          {!ratingsPending && forwards.map(slot=>{
+            const p = players.find(player=>player.id===q.lineup[slot])
+            return p && !preferredStriker(p,slot) ? <strong key={slot} style={{display:'block',background:'#fef3c7',color:'#78350f',padding:6,borderRadius:6}}>Striker cover: {shortName(p.id)} · {quarterRoleLabel(p,slot)}</strong> : null
+          })}
           <span style={{display:'block',marginTop:8,textAlign:'left',fontSize:14}}>Subs: {q.bench.length?q.bench.map(id=>token(i,id)):'None'}</span>
         </div>)}
       </div>
