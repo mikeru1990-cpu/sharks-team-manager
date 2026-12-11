@@ -594,7 +594,52 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
         />
       )}
 
+      {active === "Live" && matchUnderway && matchMinutes > 0 && (
+        <section style={panel}>
+          <strong>Half-game check · {matchMinutes / 2} min each</strong>
+          {selected.every(id=>(minutes[id] ?? 0)>=matchMinutes*30) ? <span>Everyone has reached half a game.</span> :
+            selected.filter(id=>(minutes[id] ?? 0)<matchMinutes*30).sort((a,b)=>(minutes[a]??0)-(minutes[b]??0)).map(id=>{
+              const need = matchMinutes*30 - (minutes[id] ?? 0)
+              const urgent = need >= matchMinutes*60 - seconds
+              return <span key={id} style={{color:urgent?'#fcd34d':'#e2e8f0'}}>{playerName(players,id)} · {live.includes(id)?'Playing':'Sub'} · {Math.ceil(need/60)} min needed{urgent?' · Check now':''}</span>
+            })}
+        </section>
+      )}
       {(active === "Live" || active === "Lineup") && !finished && <button type="button" style={action} onClick={() => setActive("Planner")}>{atBreak && periods === 4 ? `Review Q${period + 1} positions and bench` : "View position strengths and quarter rotations"}</button>}
+
+      {active === "Planner" && (
+        <QuarterPlanner
+          matchMinutes={matchMinutes}
+          key={key}
+          storageKey={key}
+          players={players.filter(player => selected.includes(player.id))}
+          slots={layout.map(slot => slot.key)}
+          layout={layout}
+          locked={selectionLocked}
+          running={running}
+          finished={finished}
+          onApply={(plan, quarter) => {
+            if (running || finished) return false
+            const ids = Object.values(plan.lineup)
+            const nextPositions = Object.fromEntries(Object.entries(plan.lineup).map(([slot, id]) => [id, slot]))
+            if (lineupProblem(ids, selected, players.map(player => player.id), nextPositions, layout.map(slot => slot.key))) return false
+            if (period === 0) setStarters(ids)
+            else {
+              let quarterDraft: string | null
+              try { quarterDraft = localStorage.getItem(`${key}:quarters-v1`) }
+              catch {
+                window.alert('Cannot read the saved quarter plan. No lineup changes were made. Please try again.')
+                return false
+              }
+              snapshot(quarterDraft)
+              setLive(ids)
+              event("period", `Quarter ${quarter} lineup applied`)
+            }
+            setPositions(nextPositions)
+            return true
+          }}
+        />
+      )}
 
       {scheduledMatch?.notes.trim() && (active === "Planner" || active === "Live") && (
         <TouchlineNotes key={`${key}:${period}:${atBreak}`} focusQuarter={active === "Live" && periods === 4 && period ? period + Number(atBreak) : undefined} fixtureKey={key} timeline={timeline} resolveSub={(off, on, plannedCueId) => {
@@ -714,39 +759,6 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
             {finished ? "Match completed" : matchUnderway ? "Match in progress" : "Use this lineup & kick off"}
           </button>
         </section>
-      )}
-
-      {active === "Planner" && (
-        <QuarterPlanner
-          key={key}
-          storageKey={key}
-          players={players.filter(player => selected.includes(player.id))}
-          slots={layout.map(slot => slot.key)}
-          layout={layout}
-          locked={selectionLocked}
-          running={running}
-          finished={finished}
-          onApply={(plan, quarter) => {
-            if (running || finished) return false
-            const ids = Object.values(plan.lineup)
-            const nextPositions = Object.fromEntries(Object.entries(plan.lineup).map(([slot, id]) => [id, slot]))
-            if (lineupProblem(ids, selected, players.map(player => player.id), nextPositions, layout.map(slot => slot.key))) return false
-            if (period === 0) setStarters(ids)
-            else {
-              let quarterDraft: string | null
-              try { quarterDraft = localStorage.getItem(`${key}:quarters-v1`) }
-              catch {
-                window.alert('Cannot read the saved quarter plan. No lineup changes were made. Please try again.')
-                return false
-              }
-              snapshot(quarterDraft)
-              setLive(ids)
-              event("period", `Quarter ${quarter} lineup applied`)
-            }
-            setPositions(nextPositions)
-            return true
-          }}
-        />
       )}
 
       {active === "Live" && !matchUnderway && (
