@@ -609,6 +609,7 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
 
       {active === "Planner" && (
         <QuarterPlanner
+          matchState={{ ours:home, theirs:away, played:minutes, live, seconds, period, periods }}
           matchMinutes={matchMinutes}
           key={key}
           storageKey={key}
