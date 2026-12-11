@@ -87,13 +87,37 @@ export function spineReview(lineup: Record<string,string>, players: QuarterPlaye
 function spineValue(back: number, centre: number) {
   return (back>0 ? 9 : 0) + (centre>0 ? 9 : 0) + Number(back===2) + Number(centre===2)
 }
+// Only explicit 1–2 ratings need support. Missing ratings are not evidence of ability.
+function needsSupport(rating: number | null | undefined) {
+  return rating === 1 || rating === 2
+}
+function supportCost(count: number, strongest: number) {
+  // Prefer a 4+ partner, accept a 3, and spread development across lines.
+  return count * (strongest >= 4 ? 0 : strongest === 3 ? 12 : 32) + Math.max(0,count-1)*18
+}
+export function partnerships(lineup: Record<string,string>, players: QuarterPlayer[]) {
+  return ['DEF','MID'].flatMap(group=>{
+    const line = Object.keys(lineup).filter(slot=>roleGroup(slot)===group)
+    if (line.length < 2) return []
+    const members = line.map(slot=>{
+      const id = lineup[slot]
+      return {id, rating:players.find(p=>p.id===id)?.slotRatings?.[slot] ?? 0}
+    })
+    const learners = members.filter(m=>needsSupport(m.rating)).map(m=>m.id)
+    if (!learners.length) return []
+    const partner = members.filter(m=>m.rating>=3).sort((a,b)=>b.rating-a.rating)[0]
+    return [{label:group==='DEF'?'Defence':'Midfield', learners, partner:partner?.id,
+      cost:supportCost(learners.length,partner?.rating ?? 0)}]
+  })
+}
 // Optimise role fit across the whole selected side, instead of filling slots greedily.
 function assignRoles(players: QuarterPlayer[], slots: string[], experience: Map<string, Set<string>>, lines: string[][]) {
+  const groups = slots.map(roleGroup)
   const memo = new Map<number, { starters: number; coverFit: number; spine: number; score: number; ids: string[] }>()
-  function solve(mask: number, back = 0, centre = 0): { starters: number; coverFit: number; spine: number; score: number; ids: string[] } {
+  function solve(mask: number, back = 0, centre = 0, learners = 0, strongest = 0): { starters: number; coverFit: number; spine: number; score: number; ids: string[] } {
     const index = mask.toString(2).replace(/0/g, '').length
     if (index === slots.length) return { starters: 0, coverFit: 0, spine: spineValue(back,centre), score: 0, ids: [] }
-    const key = mask * 9 + back * 3 + centre
+    const key = ((mask * 9 + back * 3 + centre) * 11 + learners) * 6 + strongest
     const cached = memo.get(key); if (cached) return cached
     let best = { starters: -1, coverFit: 0, spine: -1, score: -Infinity, ids: [] as string[] }
     players.forEach((p, i) => {
@@ -101,9 +125,17 @@ function assignRoles(players: QuarterPlayer[], slots: string[], experience: Map<
       if (p.slotRatings?.[slots[index]] === 0) return
       const slot = slots[index], group = roleGroup(slot)
       const tier = level(p,slot)
+      // Slots are grouped so only the unfinished line needs to be in the memo key.
+      const continues = groups[index+1] === group
+      const paired = (group==='DEF' || group==='MID') && (continues || groups[index-1]===group)
+      const rating = paired ? p.slotRatings?.[slot] ?? 0 : 0
+      const count = learners + Number(needsSupport(rating))
+      const anchor = Math.max(strongest,rating>=3 ? rating : 0)
+      const penalty = continues ? 0 : supportCost(count,anchor)
       const rest = solve(mask | (1 << i),
         lines[0].includes(slot) ? Math.max(back,tier) : back,
-        lines[1].includes(slot) ? Math.max(centre,tier) : centre)
+        lines[1].includes(slot) ? Math.max(centre,tier) : centre,
+        continues ? count : 0, continues ? anchor : 0)
       if (!Number.isFinite(rest.score)) return
       const spine = rest.spine
       const tried = experience.get(p.id)
@@ -112,7 +144,7 @@ function assignRoles(players: QuarterPlayer[], slots: string[], experience: Map<
       const coverFit = rest.coverFit + (group === 'FWD' && !preferred ? roleFit(p, slot) : 0)
       const suitable = group === 'FWD' ? preferred : (p.slotRatings?.[slot] ?? 0) >= 3
       const development = suitable && tried?.size && !tried.has(group) ? (group === 'DEF' ? 14 : 12) : 0
-      const score = roleFit(p, slot) + development + rest.score
+      const score = roleFit(p, slot) + development + rest.score - penalty
       // Keep first choices ahead of cover, then choose the best cover before rewarding variety.
       if (starters > best.starters || (starters === best.starters &&
           (coverFit > best.coverFit || (coverFit === best.coverFit &&
@@ -135,6 +167,8 @@ export function buildQuarterPlan(players: QuarterPlayer[], slots: string[], keep
   if (outfield.length > 2 * fieldSlots.length) throw Error('Too many players for half a game each with a fixed goalkeeper. Reduce the squad or change format.')
   if (players.find(p=>p.id===keeper)?.slotRatings?.GK === 0) throw Error('Choose a goalkeeper who is not rated Avoid.')
   const lines = spineLines(fieldSlots,layout)
+  const groups = Array.from(new Set(fieldSlots.map(roleGroup)))
+  const grouped = groups.flatMap(group=>fieldSlots.filter(slot=>roleGroup(slot)===group))
   const threats = new Set(outfield.filter(p=>fieldSlots.some(s=>preferredStriker(p, s))).map(p=>p.id))
   // Cycle through the bench in order. No consecutive rests and at most one quarter difference.
   const rests = outfield.length - fieldSlots.length
@@ -156,8 +190,8 @@ export function buildQuarterPlan(players: QuarterPlayer[], slots: string[], keep
       const side = outfield.filter(p=>!bench.includes(p.id))
       let assigned: Record<string,string>
       try {
-        const result = assignRoles(side,fieldSlots,experience,lines)
-        assigned = result.lineup
+        const result = assignRoles(side,grouped,experience,lines)
+        assigned = Object.fromEntries(fieldSlots.map(slot=>[slot,result.lineup[slot]]))
         spine += result.spine
       }
       catch (error) { if (attempt===attempts-1 && !best) throw error; break }
@@ -173,7 +207,8 @@ export function buildQuarterPlan(players: QuarterPlayer[], slots: string[], keep
       plans.push({lineup:{GK:keeper,...assigned},bench})
     }
     if (plans.length!==4) continue
-    const score = strengths.reduce((a,b)=>a+b,0) + 3*Math.min(...strengths)
+    const supportPenalty = plans.flatMap(q=>partnerships(q.lineup,players)).reduce((sum,p)=>sum+p.cost,0)
+    const score = strengths.reduce((a,b)=>a+b,0) + 3*Math.min(...strengths) - supportPenalty
       - 40*(Math.max(...attack)-Math.min(...attack))
       + 6*Array.from(experience.values()).reduce((n,roles)=>n+roles.size,0)
     if (covers < fewestCovers || (covers === fewestCovers && (spine > bestSpine || (spine === bestSpine && score > bestScore)))) {
