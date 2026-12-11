@@ -21,7 +21,7 @@ export function readQuarterDraft(raw: string | null, signature: string, players:
   try {
     const saved = JSON.parse(raw ?? 'null') as QuarterDraft | null
     if (!saved || saved.signature !== signature || !players.some(p => p.id === saved.keeper)) return null
-    if (![5, 10, 12, 15, 20, 25, 30].includes(saved.duration) || !Number.isInteger(saved.applied) || saved.applied < 0 || saved.applied > 4) return null
+    if (![5, 10, 12, 12.5, 15, 17.5, 20, 22.5, 25, 30].includes(saved.duration) || !Number.isInteger(saved.applied) || saved.applied < 0 || saved.applied > 4) return null
     if (!Array.isArray(saved.plans) || saved.plans.length !== 4) return null
     const ids = new Set(players.map(p => p.id))
     if (!saved.plans.every(q => {
@@ -79,19 +79,47 @@ export function buildQuarterPlan(players: QuarterPlayer[], slots: string[], keep
   if (players.length < slots.length) throw Error(`Select at least ${slots.length} players in Squad.`)
   const outfield = players.filter(p => p.id !== keeper)
   const fieldSlots = slots.filter(s => s !== 'GK')
-  const counts = new Map(outfield.map(p => [p.id, 0]))
-  const experience = new Map(outfield.map(p => [p.id, new Set<string>()]))
-  let lastBench: string[] = []
-  return Array.from({ length: 4 }, () => {
-    const ranked = [...outfield].sort((a, b) => Number(lastBench.includes(b.id)) - Number(lastBench.includes(a.id)) || counts.get(a.id)! - counts.get(b.id)! || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
-    const side = ranked.slice(0, fieldSlots.length)
-    side.forEach(p => counts.set(p.id, counts.get(p.id)! + 1))
-    const lineup = { GK: keeper, ...assignRoles(side, fieldSlots, experience) }
-    for (const slot of fieldSlots) experience.get(lineup[slot])?.add(roleGroup(slot))
-    const bench = outfield.filter(p => !side.includes(p)).map(p => p.id)
-    lastBench = bench
-    return { lineup, bench }
-  })
+  if (outfield.length > 2 * fieldSlots.length) throw Error('Too many players for half a game each with a fixed goalkeeper. Reduce the squad or change format.')
+  if (players.find(p=>p.id===keeper)?.slotRatings?.GK === 0) throw Error('Choose a goalkeeper who is not rated Avoid.')
+  const threats = new Set(outfield.filter(p=>fieldSlots.some(s=>roleGroup(s)==='FWD' && (p.slotRatings?.[s] ?? 0)>=4)).map(p=>p.id))
+  // Cycle through the bench in order. No consecutive rests and at most one quarter difference.
+  const rests = outfield.length - fieldSlots.length
+  let best: QuarterPlan[] | undefined, bestScore = -Infinity
+  const order = [...outfield].sort((a,b)=>a.id.localeCompare(b.id))
+  let seed = 37
+  const attempts = rests === 0 ? 1 : fieldSlots.length <= 6 ? 80 : 8
+  for (let attempt=0; attempt<attempts; attempt++) {
+    if (attempt) for (let n=order.length-1;n>0;n--) {
+      seed = Math.imul(seed,1664525) + 1013904223 >>> 0
+      const k = Math.floor(seed / 4294967296 * (n+1))
+      ;[order[n], order[k]] = [order[k], order[n]]
+    }
+    const experience = new Map(outfield.map(p => [p.id, new Set<string>()]))
+    const plans: QuarterPlan[] = [], strengths:number[] = [], attack:number[] = []
+    for (let q=0;q<4;q++) {
+      const bench = Array.from({length:rests},(_,i)=>order[(q*rests+i)%order.length].id)
+      const side = outfield.filter(p=>!bench.includes(p.id))
+      let assigned: Record<string,string>
+      try { assigned = assignRoles(side,fieldSlots,experience) }
+      catch (error) { if (attempt===attempts-1 && !best) throw error; break }
+      let strength = 0
+      for (const slot of fieldSlots) {
+        const p = side.find(p=>p.id===assigned[slot])!
+        experience.get(p.id)!.add(roleGroup(slot))
+        strength += roleFit(p,slot)
+      }
+      strengths.push(strength)
+      attack.push(side.filter(p=>threats.has(p.id)).length)
+      plans.push({lineup:{GK:keeper,...assigned},bench})
+    }
+    if (plans.length!==4) continue
+    const score = strengths.reduce((a,b)=>a+b,0) + 3*Math.min(...strengths)
+      - 40*(Math.max(...attack)-Math.min(...attack))
+      + 6*Array.from(experience.values()).reduce((n,roles)=>n+roles.size,0)
+    if (score>bestScore) {best=plans; bestScore=score}
+  }
+  if (!best) throw Error('No suitable rotation found. Review the squad and position ratings.')
+  return best
 }
 export function planWarnings(plans: QuarterPlan[], players: QuarterPlayer[], slots: string[], keeper: string) {
   const warnings: string[] = []
