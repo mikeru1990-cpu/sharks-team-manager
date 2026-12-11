@@ -40,17 +40,20 @@ function journeyRole(slot?:string) {
 }
 
 type Props = {
+  matchMinutes?: number
   ratingsPending?: boolean
   players: QuarterPlayer[]; slots: string[]; storageKey: string; locked: boolean; running: boolean; finished: boolean
   onApply: (plan: QuarterPlan, quarter: number) => boolean
 }
 const card: CSSProperties = { padding: 16, borderRadius: 16, border: '1px solid #334155', background: '#0f172a', display: 'grid', gap: 12 }
 const control: CSSProperties = { minHeight: 44, padding: 10, borderRadius: 10, background: '#1e293b', color: 'white', border: '1px solid #64748b', width: '100%', fontSize: 16 }
-export default function QuarterPlanner({ players, slots, storageKey, locked, running, finished, onApply, ratingsPending = false }: Props) {
+export default function QuarterPlanner({ matchMinutes, players, slots, storageKey, locked, running, finished, onApply, ratingsPending = false }: Props) {
   const signature = JSON.stringify([players.map(p => [p.id, p.primaryPosition, p.secondaryPositions]).sort(), slots])
   const key = `${storageKey}:quarters-v1`
   const [keeper, setKeeper] = useState(players.find(p => p.primaryPosition === 'GK')?.id ?? '')
-  const [duration, setDuration] = useState(15)
+  const [manualDuration, setDuration] = useState(15)
+  const duration = matchMinutes ? matchMinutes / 4 : manualDuration
+  const stamp = (n:number) => Math.floor(n) + (n%1 ? ':30' : ':00')
   const [plans, setPlans] = useState<QuarterPlan[]>([])
   const [savedSignature, setSavedSignature] = useState('')
   const [quarter, setQuarter] = useState(0)
@@ -98,12 +101,18 @@ export default function QuarterPlanner({ players, slots, storageKey, locked, run
   }
   const warnings = valid ? planWarnings(plans, players, slots, keeper) : []
   const current = plans[quarter]
+  const played = (id:string) => plans.filter(q=>Object.values(q.lineup).includes(id)).length
+  const short = valid ? players.filter(p=>played(p.id)<2) : []
+  function shortName(id:string) {
+    const full=name(id), first=full.split(' ')[0]
+    return players.filter(p=>p.name.split(' ')[0]===first).length>1 ? full : first
+  }
   return <section style={card} aria-label="Four-quarter planner">
     <h2 style={{ margin: 0 }}>Four-quarter planner</h2>
-    <p style={{ margin: 0, color: '#cbd5e1' }}>Changes between quarters. Goalkeeper stays on. Outfield time is balanced first; saved coach ratings guide positions, with preferred roles as fallback. Season minutes are not used yet.</p>
+    <p style={{ margin: 0, color: '#cbd5e1' }}>Minimum: {duration*2} min each. The keeper stays on. We compare lineups for position strengths, attacking cover and variety.</p>
     <strong>{players.length} selected · {slots.length} on pitch · {players.length >= slots.length ? (players.length - slots.length)+' on the bench each quarter' : 'Select '+(slots.length-players.length)+' more in Squad'}</strong>
     <label>Fixed goalkeeper<select style={control} value={keeper} disabled={locked} onChange={e => { setKeeper(e.target.value); setSavedSignature('') }}><option value="">Choose goalkeeper</option>{players.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-    <label>Minutes per quarter<select style={control} value={duration} disabled={locked} onChange={e => setDuration(Number(e.target.value))}>{[5,10,12,15,20,25,30].map(n => <option key={n} value={n}>{n} minutes</option>)}</select></label>
+    {matchMinutes ? <span>{matchMinutes} min · 4 × {stamp(duration)}</span> : <label>Minutes per quarter<select style={control} value={duration} disabled={locked} onChange={e => setDuration(Number(e.target.value))}>{[5,10,12,15,20,25,30].map(n => <option key={n} value={n}>{n} minutes</option>)}</select></label>}
     <button style={control} disabled={!ready || locked || !keeper || ratingsPending || players.length < slots.length} onClick={generate}>{plans.length ? 'Rebuild four quarters' : 'Build four quarters'}</button>
     {!locked && <details><summary style={{padding:'10px 0'}}>Use a coach-written rotation</summary>
       <label>Paste one row for each of your {players.length} selected players, one per line, e.g. Player: Front → Back → Middle → Sub<textarea style={control} rows={6} value={rotationText} onChange={e=>setRotationText(e.target.value)} /></label>
@@ -121,15 +130,32 @@ export default function QuarterPlanner({ players, slots, storageKey, locked, run
     {valid && <>
       <p role="status" style={{ margin: 0, color: '#bfdbfe' }}>{finished ? 'Match completed.' : locked ? applied === 4 ? 'Q4 applied — all planned changes completed.' : applied > 0 ? `Next change: Q${applied + 1}.${running ? ' Pause the clock in Live first.' : ' Match paused — ready to apply.'}` : 'Q1 was not applied before kick-off. Use Live for substitutions.' : applied === 1 ? 'Q1 is ready in Lineup.' : 'Review all quarters, then use Q1 as your starting lineup.'}</p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 6 }}>{plans.map((_, i) => <button key={i} style={{ ...control, background: i === quarter ? '#1d4ed8' : '#1e293b' }} aria-pressed={quarter === i} onClick={() => setQuarter(i)}>Q{i + 1}</button>)}</div>
+      <div role="status" style={{color:short.length?'#fcd34d':'#86efac',fontWeight:700}}>
+        {short.length ? 'Below half a game: '+short.map(p=>p.name).join(', ')+'. Adjust before applying.' : '✓ Everyone planned for at least '+duration*2+' min'}
+      </div>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,285px),1fr))',gap:10}}>
+        {plans.map((q,i)=><button type="button" key={i} aria-pressed={quarter===i} onClick={()=>setQuarter(i)}
+          style={{...control,padding:10,border:quarter===i?'2px solid #93c5fd':'2px solid #334155',background:'#102039'}}>
+          <span style={{display:'flex',justifyContent:'space-between',marginBottom:8}}><b>Q{i+1}{i===0?' · Starting side':''}</b>{stamp(i*duration)}–{stamp((i+1)*duration)}</span>
+          <span style={{display:'grid',gap:10,padding:'12px 4px',border:'1px solid #6ba894',borderRadius:8,background:'linear-gradient(#13594a 49.5%,#6ba894 50%,#13594a 50.5%)'}}>
+            {Array.from(new Set(slots.map(slot=>slot.replace(/\d+$/,'')))).reverse().map(line=>
+              <span key={line} style={{display:'flex',justifyContent:'space-evenly',gap:3}}>
+                {slots.filter(slot=>slot.replace(/\d+$/,'')===line).map(slot=>
+                  <span key={slot} style={{background:slot==='GK'?'#fee293':'#f1f5ff',color:'#102039',padding:'5px 6px',borderRadius:7,fontSize:13,fontWeight:700,overflowWrap:'anywhere'}}>{shortName(q.lineup[slot])}</span>)}
+              </span>)}
+          </span>
+          <span style={{display:'block',marginTop:8,textAlign:'left',fontSize:14}}>Subs: {q.bench.map(shortName).join(' · ') || 'None'}</span>
+        </button>)}
+      </div>
       <details open><summary>Rotation by player · Q1 to Q4</summary>
-        <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left'}}><thead><tr><th>Player</th>{[1,2,3,4].map(n=><th key={n}>Q{n}</th>)}</tr></thead>
-        <tbody>{players.map(p=><tr key={p.id}><th scope="row">{p.name}</th>{plans.map((q,i)=><td key={i}>{journeyRole(Object.keys(q.lineup).find(slot=>q.lineup[slot]===p.id))}</td>)}</tr>)}</tbody></table></div>
+        <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left'}}><thead><tr><th>Player · min</th>{[1,2,3,4].map(n=><th key={n}>Q{n}</th>)}</tr></thead>
+        <tbody>{players.map(p=><tr key={p.id}><th scope="row" style={{color:played(p.id)<2?"#fcd34d":"white"}}>{shortName(p.id)} · {played(p.id)*duration}</th>{plans.map((q,i)=><td key={i}>{journeyRole(Object.keys(q.lineup).find(slot=>q.lineup[slot]===p.id))}</td>)}</tr>)}</tbody></table></div>
       </details>
-      <strong>Q{quarter + 1} · {quarter * duration}–{(quarter + 1) * duration} minutes</strong>
+      <strong>Q{quarter + 1} · {stamp(quarter * duration)}–{stamp((quarter + 1) * duration)}</strong>
       {slots.map(slot => <label key={slot}>{slot === 'GK' ? 'Goalkeeper' : slot}<select style={control} aria-label={`Q${quarter + 1} ${slot}`} value={current.lineup[slot]} disabled={locked || slot === 'GK'} onChange={e => replace(slot, e.target.value)}>{players.filter(p => slot === 'GK' ? p.id === keeper : p.id !== keeper).map(p => <option key={p.id} value={p.id}>{p.name} · {quarterRoleLabel(p, slot)}</option>)}</select></label>)}
       <strong>Bench · {current.bench.length}</strong><p style={{ margin: 0 }}>{current.bench.map(name).join(' · ') || 'No substitutes'}</p>
       {quarter > 0 && <p>Coming on: {Object.values(current.lineup).filter(id => plans[quarter - 1].bench.includes(id)).map(name).join(' · ') || 'None'}<br/>Coming off: {current.bench.filter(id => Object.values(plans[quarter - 1].lineup).includes(id)).map(name).join(' · ') || 'None'}</p>}
-      <button style={control} disabled={finished || running || (!locked && quarter !== 0) || (locked && (applied < 1 || quarter + 1 !== applied + 1))} onClick={() => {
+      <button style={control} disabled={short.length>0 || finished || running || (!locked && quarter !== 0) || (locked && (applied < 1 || quarter + 1 !== applied + 1))} onClick={() => {
         if (!window.confirm(locked ? `Apply Q${quarter + 1} to the paused live lineup? The clock will not jump or restart.` : 'Use Q1 as your starting lineup?')) return
         if (!onApply(current, quarter + 1)) { setMessage('The lineup could not be applied. Check the squad and pause the match first.'); return }
         setApplied(quarter + 1); setMessage(locked ? `Q${quarter + 1} applied. Return to Live and resume when ready.` : 'Q1 copied to Lineup. Review it there, then kick off.')
