@@ -240,3 +240,45 @@ export function planWarnings(plans: QuarterPlan[], players: QuarterPlayer[], slo
   })
   return warnings
 }
+
+export type MatchFocus = 'Protect' | 'Balance' | 'Attack'
+
+// Keep the planned substitutions intact. Limit instructions to one positional swap per quarter.
+export function adjustRemaining(plans: QuarterPlan[], applied: number, players: QuarterPlayer[], layout: PitchLayout, focus: MatchFocus) {
+  if (plans.length!==4 || !Number.isInteger(applied) || applied<1 || applied>3 ||
+      players.some(p=>plans.filter(q=>Object.values(q.lineup).includes(p.id)).length<2))
+    throw Error('Check the applied quarter and minimum minutes before adjusting.')
+  const byId = new Map(players.map(p=>[p.id,p]))
+  return plans.map((plan,index)=>{
+    if (index<applied) return plan
+    const original = plan.lineup
+    const slots = Object.keys(original).filter(s=>s!=='GK')
+    const centre = spineLines(slots,layout)[1]
+    const weight = (slot:string) => {
+      const group = roleGroup(slot)
+      if (focus==='Protect') return group==='DEF' ? 3 : centre.includes(slot) ? 2 : 1
+      if (focus==='Attack') return group==='FWD' ? 3 : group==='MID' ? 2 : 1
+      return 1
+    }
+    const anchors = spineReview(original,players,layout)
+    const pairs = partnerships(original,players)
+    let best = plan, gain = 0
+    for (let i=0;i<slots.length;i++) for (const b of slots.slice(i+1)) {
+      const a = slots[i], left = byId.get(original[a]), right = byId.get(original[b])
+      if (!left || !right) continue
+      const aa=left.slotRatings?.[a], bb=right.slotRatings?.[b]
+      const ab=left.slotRatings?.[b], ba=right.slotRatings?.[a]
+      if (aa==null || bb==null || !ab || !ba || ab<Math.min(3,bb) || ba<Math.min(3,aa)) continue
+      if ((preferredStriker(left,a) && !preferredStriker(right,a)) ||
+          (preferredStriker(right,b) && !preferredStriker(left,b))) continue
+      const improvement = (ba-aa)*weight(a)+(ab-bb)*weight(b)
+      if (improvement<=gain) continue
+      const lineup = {...original,[a]:right.id,[b]:left.id}
+      if (spineReview(lineup,players,layout).some((line,j)=>line.tier<anchors[j].tier)) continue
+      if (partnerships(lineup,players).some(pair=>pair.cost>(pairs.find(p=>p.label===pair.label)?.cost ?? 0))) continue
+      gain = improvement
+      best = {...plan,lineup}
+    }
+    return best
+  })
+}
