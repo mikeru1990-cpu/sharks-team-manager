@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState, type CSSProperties } from 'react'
-import { spineReview, type PitchLayout, preferredStriker, roleGroup, buildQuarterPlan, planWarnings, readQuarterDraft, quarterRoleLabel, type QuarterPlan, type QuarterPlayer } from '../../lib/quarterPlanner'
+import { partnerships, spineReview, type PitchLayout, preferredStriker, roleGroup, buildQuarterPlan, planWarnings, readQuarterDraft, quarterRoleLabel, type QuarterPlan, type QuarterPlayer } from '../../lib/quarterPlanner'
 
 function importRotation(text: string, players: QuarterPlayer[], slots: string[]): QuarterPlan[] {
   const codes: Record<string,string> = { back:'D', middle:'M', front:'F', sub:'S', gk:'G' }
@@ -66,6 +66,12 @@ function previewSwap(plans:QuarterPlan[], index:number, first:string, second:str
       if (old==null || replacement==null) complete=false
       else delta+=replacement-old
     }
+  }
+  const original = partnerships(q.lineup,players)
+  for (const pair of partnerships(lineup,players)) {
+    const prior = original.find(p=>p.label===pair.label)
+    if (pair.cost > (prior?.cost ?? 0)) lines.push(pair.label + ': ' + (pair.learners.length>1
+      ? 'several players need support together.' : pair.partner ? 'only competent cover remains.' : 'no rated partner at 3/5 or above.'))
   }
   const before = spineReview(q.lineup,players,layout)
   spineReview(lineup,players,layout).forEach((line,i)=>{
@@ -211,6 +217,11 @@ export default function QuarterPlanner({ layout = [], matchMinutes, players, slo
           {!ratingsPending && spineReview(q.lineup,players,layout).map(line=>
             <span key={line.label} style={{display:'block',textAlign:'left',fontSize:13,background:line.tier===2?'#dcfce7':'#fef3c7',color:line.tier===2?'#14532d':'#78350f',padding:6,borderRadius:6,marginTop:4}}>
               <strong>{line.label}</strong> · {line.id && shortName(line.id)} · {line.rating==null?'Unrated':line.rating+'/5'}{line.tier===2?'':line.tier===1?' · Cover':' · Review'}
+            </span>)}
+          {!ratingsPending && partnerships(q.lineup,players).map(pair=>
+            <span key={'pair'+pair.label} style={{display:'block',textAlign:'left',fontSize:13,padding:6,marginTop:4,borderRadius:6,background:pair.cost?'#fef3c7':'#dcfce7',color:pair.cost?'#78350f':'#14532d'}}>
+              <strong>{pair.label} support</strong> · {pair.partner ? shortName(pair.partner)+' supports ' : 'Check support for '}{pair.learners.map(id=>shortName(id)).join(' & ')}
+              {pair.learners.length>1?' · Consider splitting the pair':pair.partner && pair.cost?' · Cover':''}
             </span>)}
           {!ratingsPending && forwards.map(slot=>{
             const p = players.find(player=>player.id===q.lineup[slot])
