@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, type CSSProperties } from "react"
 import { recentSelections, selectionHint } from "../../lib/selectionHistory"
+import { readQuarterDraft } from "../../lib/quarterPlanner"
 import QuarterPlanner from "./RatedQuarterPlanner"
 import { lineupProblem } from "../../lib/matchLineup"
 import { matchWorkflowKey, responseForMatch, type ScheduledMatch } from "../../lib/scheduledMatch"
@@ -562,6 +563,12 @@ export default function MatchCentreWorkflow({ scheduledMatch }: { scheduledMatch
 
       {active === "Live" && matchUnderway && (
         <Live
+          squadIds={selected}
+          draftKey={key + ":quarters-v1"}
+          elapsed={seconds}
+          periodStart={periodStart}
+          matchMinutes={matchMinutes}
+          reviewPlan={()=>setActive("Planner")}
           clock={clock}
           lastAction={timeline[0]}
           remaining={periodClock(seconds, periodStart, matchMinutes, periods)}
@@ -888,7 +895,27 @@ function Pitch({
   )
 }
 
+function pitchChanges(lineup: Record<string,string>, live: string[], positions: Positions, layout: PitchSlot[]) {
+  function role(key:string) {
+    const slot = layout.find(s=>s.key===key)
+    if (!slot) return key || "Position unknown"
+    const line = key.replace(/\d+$/, "")
+    const label = ({GK:"Keeper",D:"Back",M:"Mid",DM:"Holding mid",AM:"Attacking mid",F:"Forward"} as Record<string,string>)[line] ?? key
+    const peers = layout.filter(s=>s.key.replace(/\d+$/, "")===line)
+    if (peers.length===1) return label
+    if (peers.length>3) return label+" "+key.slice(line.length)
+    return (slot.x<50 ? "Left " : slot.x>50 ? "Right " : "Centre ")+label.toLowerCase()
+  }
+  const next = Object.values(lineup)
+  const off = live.filter(id=>!next.includes(id))
+  const on = Object.entries(lineup).filter(([,id])=>!live.includes(id)).map(([slot,id])=>({id,to:role(slot)}))
+  const moves = Object.entries(lineup).filter(([slot,id])=>live.includes(id) && positions[id]!==slot)
+    .map(([slot,id])=>({id,from:role(positions[id]),to:role(slot)}))
+  return {off,on,moves}
+}
+
 function Live({
+  squadIds, draftKey, elapsed, periodStart, matchMinutes, reviewPlan,
   clock, remaining, lastAction,
   running,
   setRunning,
@@ -916,6 +943,12 @@ function Live({
   atBreak, periods, endPeriod, startNextPeriod,
   fullTime,
 }: {
+  squadIds:string[]
+  draftKey:string
+  elapsed:number
+  periodStart:number | null
+  matchMinutes:number
+  reviewPlan:()=>void
   lastAction?: TimelineEvent
   remaining: string | null
   clock: string
@@ -958,6 +991,27 @@ function Live({
     setScoring(tool)
   }
   const stage = periods === 4 ? "Q" + period : "Half " + period
+  const [rawDraft,setRawDraft] = useState<string|null>(null)
+  const roster = useMemo(()=>players.filter(p=>squadIds.includes(p.id)),[players,squadIds])
+  const signature = JSON.stringify([roster.map(p=>[p.id,p.primaryPosition,p.secondaryPositions]).sort(),layout.map(s=>s.key)])
+  useEffect(()=>{
+    try { setRawDraft(localStorage.getItem(draftKey)) }
+    catch { setRawDraft(null) }
+  },[draftKey,lastAction])
+  const draft = useMemo(()=>readQuarterDraft(rawDraft,signature,roster,layout.map(s=>s.key)),[rawDraft,signature,roster,layout])
+  const applied = draft?.applied ?? 0
+  const next = draft?.plans[applied]
+  const quarterSeconds = (matchMinutes ? matchMinutes/4 : draft?.duration ?? 0)*60
+  const due = periods===4 && periodStart!==null
+    ? quarterSeconds - (elapsed-periodStart) : applied*quarterSeconds-elapsed
+  const ready = periods===4 && atBreak && applied===period
+  const inSync = periods===4 ? applied===period : due > -quarterSeconds
+  const changes = next && applied>0 && inSync ? pitchChanges(next.lineup,live,positions,layout) : null
+  const displayName = (id:string) => {
+    const name = firstName(roster,id)
+    return roster.filter(p=>firstName(roster,p.id)===name).length>1 ? playerName(roster,id) : name
+  }
+  const tap = {...action,minHeight:56,fontSize:16,padding:"8px 4px"}
   const validOff = live.includes(off)
   const validOn = bench.includes(on)
   return (
@@ -965,41 +1019,56 @@ function Live({
       <div style={liveHead}>
         <div>
           <small style={eyebrow}>{stage} · {atBreak ? "BREAK" : running ? "PLAYING" : "PAUSED"}</small>
-          <h2 style={{ margin:"3px 0" }}>Us {home} – {away} Them</h2>
+          <h2 style={{margin:"4px 0",fontSize:17}}>Us <span style={{fontSize:"clamp(28px,8vw,42px)",fontVariantNumeric:"tabular-nums"}}>{home}–{away}</span> Them</h2>
           <strong>{clock} played</strong>{!atBreak && remaining && <div>{stage} · {remaining}</div>}
         </div>
-        <button style={primary} onClick={() => { if (atBreak) { choose(null); startNextPeriod() } else setRunning(!running) }}>{atBreak ? (periods === 4 ? `Start Q${period + 1}` : "Start second half") : running ? "Pause" : "Resume"}</button>
+        <button style={{...primary,minHeight:62,minWidth:90,fontSize:17}} onClick={() => { if (atBreak) { choose(null); startNextPeriod() } else setRunning(!running) }}>{atBreak ? (periods === 4 ? `Start Q${period + 1}` : "Start second half") : running ? "Pause" : "Resume"}</button>
       </div>
       <div style={three}>
-        <button style={action} onClick={() => choose("team")}>Our goal</button>
-        <button style={action} onClick={() => choose("opposition")}>Their goal</button>
-        <button style={action} onClick={() => choose("sub")}>Substitution</button>
+        <button style={tap} onClick={() => choose("team")}>Our goal</button>
+        <button style={tap} onClick={() => choose("opposition")}>Their goal</button>
+        <button style={tap} onClick={() => choose("sub")}>Subs</button>
       </div>
       <div role="status" aria-live="polite" style={hint}>{lastAction ? `Last recorded · ${lastAction.minute}′ · ${lastAction.label}` : "No match actions recorded yet."}</div>
       {scoring === "sub" && <div style={chooser}>
         <strong>{!bench.length ? "No substitutes on the bench" : !validOff ? "Who is coming off?" : !validOn ? "Who is going on?" : "Confirm substitution"}</strong>
-        {bench.length > 0 && !validOff && live.map(id => <button key={id} style={action} onClick={() => {setOff(id);setOn("")}}>{playerName(players,id)}</button>)}
+        {bench.length > 0 && !validOff && live.map(id => <button key={id} style={tap} onClick={() => {setOff(id);setOn("")}}>{playerName(players,id)}</button>)}
         {validOff && <span>Off: {playerName(players,off)}</span>}
-        {validOff && !validOn && bench.map(id => <button key={id} style={action} onClick={() => setOn(id)}>{playerName(players,id)}</button>)}
+        {validOff && !validOn && bench.map(id => <button key={id} style={tap} onClick={() => setOn(id)}>{playerName(players,id)}</button>)}
         {validOff && validOn && <button style={primary} onClick={() => {sub(off,on);choose(null)}}>Confirm: {playerName(players,on)} on for {playerName(players,off)}</button>}
-        <button style={action} onClick={() => choose(null)}>Cancel</button>
+        <button style={tap} onClick={() => choose(null)}>Cancel</button>
       </div>}
 
-      {scoring === "opposition" && <div style={chooser}><strong>Record a goal for the opposition?</strong><button style={primary} onClick={() => { oppGoal(); setScoring(null) }}>Confirm opposition goal</button><button style={action} onClick={() => setScoring(null)}>Cancel</button></div>}
+      {scoring === "opposition" && <div style={chooser}><strong>Record a goal for the opposition?</strong><button style={primary} onClick={() => { oppGoal(); setScoring(null) }}>Confirm opposition goal</button><button style={tap} onClick={() => setScoring(null)}>Cancel</button></div>}
       {scoring === "team" && (
         <div style={chooser}>
           <strong>Who scored?</strong>
           {live.map((id) => (
             <button key={id} style={row} onClick={() => { goal(id); setScoring(null) }}>{playerName(players, id)}</button>
           ))}
-          <button style={action} onClick={() => setScoring(null)}>Cancel</button>
+          <button style={tap} onClick={() => setScoring(null)}>Cancel</button>
         </div>
       )}
 
       <div style={two}>
-        {!atBreak && period < periods && <button style={action} onClick={() => {choose(null);endPeriod()}}>{periods === 4 ? `End Q${period}` : "Half time"}</button>}
-        <button disabled={!canUndo} style={action} onClick={undoLast}>Undo last change</button>
+        {!atBreak && period < periods && <button style={tap} onClick={() => {choose(null);endPeriod()}}>{periods === 4 ? `End Q${period}` : "Half time"}</button>}
+        <button disabled={!canUndo} style={tap} onClick={undoLast}>Undo last change</button>
       </div>
+      {!scoring && <section aria-label="Pitch-side rotations" style={{display:"grid",gap:9,background:"#101f36",borderRadius:14,padding:14,overflowWrap:"anywhere"}}>
+        {changes ? <>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
+            <strong>Q{applied+1} changes</strong>
+            <b style={{color:ready || due<=60?"#fcd34d":"#93c5fd",fontSize:21,fontVariantNumeric:"tabular-nums"}}>
+              {ready || due<=0 ? "Due now" : Math.floor(due/60)+":"+String(due%60).padStart(2,"0")+" left"}
+            </b>
+          </div>
+          {!!changes.off.length && <div><b style={{color:"#fda4af"}}>OFF</b> · {changes.off.map(displayName).join(", ")}</div>}
+          {changes.on.map(p=><div key={p.id}><b style={{color:"#86efac"}}>ON</b> · {displayName(p.id)} → {p.to}</div>)}
+          {changes.moves.map(p=><div key={p.id}><b style={{color:"#93c5fd"}}>MOVE</b> · {displayName(p.id)} · {p.from} → {p.to}</div>)}
+          {!changes.off.length && !changes.on.length && !changes.moves.length && <span>Same players and positions. Confirm the quarter in Rotations.</span>}
+          <button style={{...tap,background:"#1d4ed8"}} onClick={reviewPlan}>Review Q{applied+1} in Rotations</button>
+        </> : <span>{!applied ? "No active rotation plan. Use Subs for manual changes." : applied===4 ? "Q4 applied · Final rotation" : atBreak && applied===period+1 ? "Q"+applied+" ready to start" : "Check the clock and applied quarter in Rotations."}</span>}
+      </section>}
       <details><summary style={{cursor:"pointer", padding:"14px 0"}}>Finish match</summary>
         <button style={danger} onClick={fullTime}>Full time</button>
       </details>
@@ -1008,7 +1077,7 @@ function Live({
       <Pitch ids={live} positions={positions} minutes={minutes} swap={swap} layout={layout} expected={expected} />
       </details>
 
-      {least && most && (
+      {!changes && least && most && (
         <div style={fair}>
           <small>FAIR MINUTES SUGGESTION</small>
           <strong>{playerName(players, least)} ON · {playerName(players, most)} OFF</strong>
