@@ -20,7 +20,8 @@ export function ratingsForSlots(profile: PositionRatings, slots: { key: string; 
   }))
 }
 export type QuarterPlan = { lineup: Record<string, string>; bench: string[] }
-export type QuarterDraft = { plans: QuarterPlan[]; keeper: string; duration: number; signature: string; applied: number }
+export type Recovery = { out:string[]; rest:string[]; quarter:number }
+export type QuarterDraft = { recovery?:Recovery; plans: QuarterPlan[]; keeper: string; duration: number; signature: string; applied: number }
 export function readQuarterDraft(raw: string | null, signature: string, players: QuarterPlayer[], slots: string[]): QuarterDraft | null {
   try {
     const saved = JSON.parse(raw ?? 'null') as QuarterDraft | null
@@ -34,6 +35,10 @@ export function readQuarterDraft(raw: string | null, signature: string, players:
       const all = [...Object.values(q.lineup), ...q.bench]
       return all.length === ids.size && new Set(all).size === ids.size && all.every(id => ids.has(id))
     })) return null
+    const r=saved.recovery
+    if (r && (![r.out,r.rest].every(list=>Array.isArray(list) && list.every(id=>ids.has(id) && id!==saved.keeper)) ||
+      !Number.isInteger(r.quarter) || r.quarter<2 || r.quarter>4 ||
+      saved.plans.some((q,i)=>i+1>=r.quarter && [...r.out,...(i+1===r.quarter?r.rest:[])].some(id=>!q.bench.includes(id))))) return null
     return saved
   } catch { return null }
 }
@@ -281,4 +286,68 @@ export function adjustRemaining(plans: QuarterPlan[], applied: number, players: 
     }
     return best
   })
+}
+
+export function recoverRotation(plans:QuarterPlan[], players:QuarterPlayer[], layout:PitchLayout,
+  recovery:Recovery, played:Record<string,number>, secondsPerQuarter:number) {
+  const start=recovery.quarter-1
+  if (plans.length!==4 || ![1,2,3].includes(start)) throw Error('Select a break after Q1, Q2 or Q3.')
+  const keeper=plans[0].lineup.GK
+  const slots=Object.keys(plans[0].lineup).filter(s=>s!=='GK')
+  if (players.length>10 || slots.length>6) throw Error('Recovery supports up to 7-a-side with ten selected players.')
+  if ([...recovery.out,...recovery.rest].includes(keeper)) throw Error('Use Live to change the fixed goalkeeper.')
+  const field=players.filter(p=>p.id!==keeper && !recovery.out.includes(p.id))
+  if (field.filter(p=>!recovery.rest.includes(p.id)).length<slots.length)
+    throw Error('Too few available players to fill the next quarter. Use Live for manual changes.')
+  const grouped=Array.from(new Set(slots.map(roleGroup))).flatMap(g=>slots.filter(s=>roleGroup(s)===g))
+  const lines=spineLines(slots,layout)
+  const experience=new Map(field.map(p=>[p.id,new Set<string>()]))
+  for (const q of plans.slice(0,start)) for (const s of slots) experience.get(q.lineup[s])?.add(roleGroup(s))
+  type Option={plan:QuarterPlan; mask:number; cost:number; covers:number}
+  const options:Option[]=[]
+  // Solve each eligible six once, then compare all remaining bench schedules.
+  for (let mask=1;mask<1<<field.length;mask++) {
+    const side=field.filter((_,i)=>mask & (1<<i))
+    if (side.length!==slots.length) continue
+    let result
+    try { result=assignRoles(side,grouped,experience,lines) } catch { continue }
+    const lineup={GK:keeper,...result.lineup} as Record<string,string>
+    const bench=players.filter(p=>!Object.values(lineup).includes(p.id)).map(p=>p.id)
+    const covers=slots.filter(s=>roleGroup(s)==='FWD' && !preferredStriker(side.find(p=>p.id===lineup[s])!,s)).length
+    const cost=partnerships(lineup,players).reduce((n,p)=>n+p.cost,0)-result.spine*20-
+      slots.reduce((n,s)=>n+roleFit(side.find(p=>p.id===lineup[s])!,s),0)
+    options.push({plan:{lineup,bench},mask,cost,covers})
+  }
+  const totals=field.map(p=>played[p.id]??0)
+  const stack:QuarterPlan[]=[]
+  let best:QuarterPlan[]|undefined, deficit=Infinity, coverCount=Infinity, score=Infinity
+  function search(index:number, previous:number, covers:number, cost:number) {
+    if (index===4) {
+      let missing=0
+      for (const t of totals) {
+        missing+=Math.max(0,secondsPerQuarter*2-t)
+        cost+=20*(t/secondsPerQuarter)**2
+      }
+      if (missing<deficit || (missing===deficit && (covers<coverCount || (covers===coverCount && cost<score)))) {
+        best=[...plans.slice(0,start),...stack]; deficit=missing; coverCount=covers; score=cost
+      }
+      return
+    }
+    for (const o of options) {
+      if (index===start && recovery.rest.some(id=>!o.plan.bench.includes(id))) continue
+      let penalty=0
+      for (let i=0;i<field.length;i++) {
+        if (o.mask & (1<<i)) totals[i]+=secondsPerQuarter
+        else if (!(previous & (1<<i))) penalty+=60
+      }
+      for (const s of slots) if (plans[index].lineup[s]!==o.plan.lineup[s]) penalty+=5
+      stack.push(o.plan)
+      search(index+1,o.mask,covers+o.covers,cost+penalty+o.cost)
+      stack.pop()
+      for (let i=0;i<field.length;i++) if (o.mask & (1<<i)) totals[i]-=secondsPerQuarter
+    }
+  }
+  search(start,field.reduce((mask,p,i)=>plans[start-1].bench.includes(p.id)?mask:mask|(1<<i),0),0,0)
+  if (!best) throw Error('No suitable cover without an avoided position. Review the available players.')
+  return best
 }
