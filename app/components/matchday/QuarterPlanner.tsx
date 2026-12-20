@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState, type CSSProperties } from 'react'
-import { adjustRemaining, type MatchFocus, partnerships, spineReview, type PitchLayout, preferredStriker, roleGroup, buildQuarterPlan, planWarnings, readQuarterDraft, quarterRoleLabel, type QuarterPlan, type QuarterPlayer } from '../../lib/quarterPlanner'
+import { recoverRotation, type Recovery, adjustRemaining, type MatchFocus, partnerships, spineReview, type PitchLayout, preferredStriker, roleGroup, buildQuarterPlan, planWarnings, readQuarterDraft, quarterRoleLabel, type QuarterPlan, type QuarterPlayer } from '../../lib/quarterPlanner'
 
 function importRotation(text: string, players: QuarterPlayer[], slots: string[]): QuarterPlan[] {
   const codes: Record<string,string> = { back:'D', middle:'M', front:'F', sub:'S', gk:'G' }
@@ -83,7 +83,7 @@ function previewSwap(plans:QuarterPlan[], index:number, first:string, second:str
 }
 
 type Props = {
-  matchState?: { ours:number; theirs:number; played:Record<string,number>; live:string[]; seconds:number; period:number; periods:number }
+  matchState?: { atBreak?:boolean; ours:number; theirs:number; played:Record<string,number>; live:string[]; seconds:number; period:number; periods:number }
   layout?: PitchLayout
   matchMinutes?: number
   ratingsPending?: boolean
@@ -103,6 +103,8 @@ export default function QuarterPlanner({ matchState, layout = [], matchMinutes, 
   const [savedSignature, setSavedSignature] = useState('')
   const [quarter, setQuarter] = useState(0)
   const [applied, setApplied] = useState(0)
+  const [recovery,setRecovery]=useState<Recovery>()
+  const [edits,setEdits]=useState<Record<string,string>>({})
   const [message, setMessage] = useState('')
   const [rotationText, setRotationText] = useState('')
   const [ready, setReady] = useState(false)
@@ -112,7 +114,7 @@ export default function QuarterPlanner({ matchState, layout = [], matchMinutes, 
       if (saved) {
         setPlans(saved.plans); setKeeper(saved.keeper); setSavedSignature(saved.signature)
         setDuration(saved.duration)
-        setApplied(saved.applied)
+        setApplied(saved.applied); setRecovery(saved.recovery)
         setQuarter(locked ? Math.min(saved.applied, 3) : 0)
       }
     } catch { /* Invalid device drafts are ignored. */ }
@@ -121,14 +123,14 @@ export default function QuarterPlanner({ matchState, layout = [], matchMinutes, 
   const valid = plans.length === 4 && savedSignature === signature && players.some(p => p.id === keeper)
   useEffect(() => {
     if (!ready || !valid) return
-    try { localStorage.setItem(key, JSON.stringify({ plans, keeper, duration, signature, applied })) }
+    try { localStorage.setItem(key, JSON.stringify({ plans, keeper, duration, signature, applied, recovery })) }
     catch { setMessage('This device could not save the quarter plan. Keep this screen open.') }
-  }, [plans, keeper, duration, signature, applied, key, ready, valid])
+  }, [plans, keeper, duration, signature, applied, key, ready, valid, recovery])
   const name = (id: string) => players.find(p => p.id === id)?.name ?? 'Unknown player'
   function generate() {
     try {
       if (plans.length && !window.confirm('Replace the saved four-quarter plan?')) return
-      setPlans(buildQuarterPlan(players, slots, keeper, layout)); setSavedSignature(signature); setApplied(0); setQuarter(0); setMessage('Plan created. Review positions and playing time before using it.')
+      setPlans(buildQuarterPlan(players, slots, keeper, layout)); setSavedSignature(signature); setRecovery(undefined); setApplied(0); setQuarter(0); setMessage('Plan created. Review positions and playing time before using it.')
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not create the plan.') }
   }
   const [pick,setPick] = useState<{index:number; id:string; plan:QuarterPlan} | null>(null)
@@ -139,7 +141,7 @@ export default function QuarterPlanner({ matchState, layout = [], matchMinutes, 
     if (!change) return
     if (!window.confirm(change.summary)) return
     setQuarter(index)
-    setApplied(0)
+    setRecovery(undefined); setApplied(0)
     setMessage('Q'+(index+1)+' adjusted. Use Q1 again before kick-off.')
     setPlans(change.next)
   }
@@ -177,10 +179,32 @@ export default function QuarterPlanner({ matchState, layout = [], matchMinutes, 
   const behindClock = matchState && (matchState.periods===4 && matchState.period>applied || matchState.seconds>applied*duration*60+60)
   const atRisk = matchState && valid ? players.filter(p=>{
     const remaining = plans.slice(applied).filter(q=>Object.values(q.lineup).includes(p.id)).length
-    const currentLeft = matchState.live.includes(p.id)
+    const currentLeft = !(matchState.atBreak && matchState.periods===4) && matchState.live.includes(p.id)
       ? Math.max(0,applied*duration*60-matchState.seconds) : 0
     return (matchState.played[p.id] ?? 0)+currentLeft+remaining*duration*60 < duration*120
   }) : []
+  const status=(id:string)=>edits[id] ?? (recovery?.out.includes(id)?'out':recovery?.quarter===applied+1 && recovery.rest.includes(id)?'rest':'available')
+  function recover() {
+    if (!matchState || running || finished || !locked || ratingsPending || !valid || applied<1 || applied>3) return
+    const ids=(value:string)=>players.filter(p=>p.id!==keeper && status(p.id)===value).map(p=>p.id)
+    const request={out:ids('out'),rest:ids('rest'),quarter:applied+1}
+    try {
+      const seconds=duration*60
+      const elapsed=matchState.seconds
+      const currentLeft=matchState.atBreak && matchState.periods===4 ? 0 : Math.max(0,applied*seconds-elapsed)
+      const playedNow=Object.fromEntries(players.map(p=>[p.id,(matchState.played[p.id]??0)+(matchState.live.includes(p.id)?currentLeft:0)]))
+      const revised=recoverRotation(plans,players,layout,request,playedNow,seconds)
+      const future=revised.slice(applied)
+      const summary=future.map((q,i)=>'Q'+(applied+i+1)+' · '+slots.map(s=>s+' '+shortName(q.lineup[s])).join(', ')+'\nBench: '+(q.bench.map(shortName).join(', ')||'none'))
+      const totals=players.map(p=>{
+        const total=playedNow[p.id]+seconds*future.filter(q=>!q.bench.includes(p.id)).length
+        return shortName(p.id)+': '+Math.floor(total/60)+':'+String(total%60).padStart(2,'0')+(request.out.includes(p.id)?' · out':total<seconds*2?' · BELOW HALF':'')
+      })
+      if (!window.confirm([...summary,'Projected minutes (current lineup until break):',...totals,'Save remaining quarters? Live players stay unchanged.'].join('\\n'))) return
+      setPlans(revised); setRecovery(request); setEdits({}); setQuarter(applied); setPick(null)
+      setMessage('Updated from Q'+(applied+1)+'. Review and apply at the break.')
+    } catch(e) {window.alert(e instanceof Error?e.message:'Check availability.')}
+  }
   function previewFocus(focus:MatchFocus) {
     if (!valid || running || finished || !locked || behindClock || ratingsPending || short.length) return
     const next = adjustRemaining(plans,applied,players,layout,focus)
@@ -217,7 +241,7 @@ export default function QuarterPlanner({ matchState, layout = [], matchMinutes, 
         try {
           const imported=importRotation(rotationText,players,slots)
           if (plans.length && !window.confirm('Replace the saved plan with these coach-written quarters?')) return
-          setKeeper(imported[0].lineup.GK);setPlans(imported);setSavedSignature(signature);setQuarter(0);setApplied(0)
+          setKeeper(imported[0].lineup.GK);setPlans(imported);setSavedSignature(signature);setQuarter(0);setRecovery(undefined); setApplied(0)
           setMessage('Coach rotation loaded. Within each role, names fill formation slots in row order. Review the pitch positions before using Q1.')
         } catch(e){setMessage(e instanceof Error ? e.message : 'Check the rotation rows.')}
       }}>Load coach rotation</button></details>}
@@ -226,6 +250,18 @@ export default function QuarterPlanner({ matchState, layout = [], matchMinutes, 
     {!plans.length && locked && <p>Create a quarter plan before kick-off. Use Live for this match’s substitutions.</p>}
     {valid && <>
       {locked && !finished && matchState && applied>0 && applied<4 && <div style={{background:'#102641',padding:12,borderRadius:12}}>
+        {slots.length<=7 && players.length<=10 && <details style={{marginBottom:12}}>
+          <summary style={{padding:'14px 0',cursor:'pointer',fontWeight:800}}>Recover rotation · Q{applied+1} onwards</summary>
+          <p>For an immediate change, use Live → Subs first. Update selected outfield players here. The keeper stays fixed.</p>
+          {players.filter(p=>p.id!==keeper).map(p=><label key={p.id} style={{display:'block',marginBottom:8}}>{p.name}
+            <select style={control} value={status(p.id)} onChange={e=>setEdits({...edits,[p.id]:e.target.value})}>
+              <option value="available">Available / arrived</option>
+              <option value="rest">Rest Q{applied+1} only</option>
+              <option value="out">Out for the match</option>
+            </select></label>)}
+          <button type="button" style={control} disabled={running || ratingsPending || !!behindClock} onClick={recover}>Preview revised quarters</button>
+          {running && <p>Pause the clock to recover.</p>}
+        </details>}
         <strong>Adjust from Q{applied+1} · Us {matchState.ours}–{matchState.theirs} Them</strong>
         <p style={{margin:'8px 0'}}>{behindClock ? 'Clock ahead of plan. Check Live before changing positions.' :
           running ? 'Pause at the break to review changes.' : 'Suggested: '+suggested+' · Preview position swaps only. Subs stay fixed.'}</p>
@@ -240,7 +276,7 @@ export default function QuarterPlanner({ matchState, layout = [], matchMinutes, 
       <p role="status" style={{ margin: 0, color: '#bfdbfe' }}>{finished ? 'Match completed.' : locked ? applied === 4 ? 'Q4 applied — all planned changes completed.' : applied > 0 ? `Next change: Q${applied + 1}.${running ? ' Pause the clock in Live first.' : ' Match paused — ready to apply.'}` : 'Q1 was not applied before kick-off. Use Live for substitutions.' : applied === 1 ? 'Q1 is ready in Lineup.' : 'Review all quarters, then use Q1 as your starting lineup.'}</p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 6 }}>{plans.map((_, i) => <button key={i} style={{ ...control, background: i === quarter ? '#1d4ed8' : '#1e293b' }} aria-pressed={quarter === i} onClick={() => setQuarter(i)}>Q{i + 1}</button>)}</div>
       <div role="status" style={{color:short.length?'#fcd34d':'#86efac',fontWeight:700}}>
-        {short.length ? 'Below half a game: '+short.map(p=>p.name).join(', ')+'. Adjust before applying.' : '✓ Everyone planned for at least '+duration*2+' min'}
+        {short.length ? 'Below half a game: '+short.map(p=>p.name).join(', ')+(locked && recovery ? '. Review before applying.' : '. Adjust before applying.') : '✓ Everyone planned for at least '+duration*2+' min'}
       </div>
       <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,285px),1fr))',gap:10}}>
         {!locked && <small style={{gridColumn:'1/-1'}}>Tap two names or drag one onto another within a quarter. Tap the selected name again to cancel. The keeper stays fixed.</small>}
@@ -278,10 +314,11 @@ export default function QuarterPlanner({ matchState, layout = [], matchMinutes, 
       {slots.map(slot => <label key={slot}>{slot === 'GK' ? 'Goalkeeper' : slot}<select style={control} aria-label={`Q${quarter + 1} ${slot}`} value={current.lineup[slot]} disabled={locked || slot === 'GK'} onChange={e => review(quarter,current.lineup[slot],e.target.value)}>{players.filter(p => slot === 'GK' ? p.id === keeper : p.id !== keeper).map(p => <option key={p.id} value={p.id}>{p.name} · {quarterRoleLabel(p, slot)}</option>)}</select></label>)}
       <strong>Bench · {current.bench.length}</strong><p style={{ margin: 0 }}>{current.bench.map(name).join(' · ') || 'No substitutes'}</p>
       {quarter > 0 && <p>Coming on: {Object.values(current.lineup).filter(id => plans[quarter - 1].bench.includes(id)).map(name).join(' · ') || 'None'}<br/>Coming off: {current.bench.filter(id => Object.values(plans[quarter - 1].lineup).includes(id)).map(name).join(' · ') || 'None'}</p>}
-      <button style={control} disabled={short.length>0 || finished || running || (!locked && quarter !== 0) || (locked && (applied < 1 || quarter + 1 !== applied + 1))} onClick={() => {
+      <button style={control} disabled={(short.length>0 && !(locked && recovery)) || finished || running || (!locked && quarter !== 0) || (locked && (applied < 1 || quarter + 1 !== applied + 1))} onClick={() => {
+        if (locked && recovery && (short.length || atRisk.length) && !window.confirm('Below half or at risk: '+Array.from(new Set([...short,...atRisk].map(p=>p.name))).join(', ')+'. Continue with the revised plan?')) return
         if (!window.confirm(locked ? `Apply Q${quarter + 1} to the paused live lineup? The clock will not jump or restart.` : 'Use Q1 as your starting lineup?')) return
         if (!onApply(current, quarter + 1)) { setMessage('The lineup could not be applied. Check the squad and pause the match first.'); return }
-        setApplied(quarter + 1); setMessage(locked ? `Q${quarter + 1} applied. Return to Live and resume when ready.` : 'Q1 copied to Lineup. Review it there, then kick off.')
+        setEdits({}); setApplied(quarter + 1); setMessage(locked ? `Q${quarter + 1} applied. Return to Live and resume when ready.` : 'Q1 copied to Lineup. Review it there, then kick off.')
       }}>{locked ? `Apply Q${quarter + 1} to paused match` : 'Use Q1 as starting lineup'}</button>
       <p style={{ color: '#cbd5e1', margin: 0 }}>Pause the clock in Live at each quarter break, then apply the next quarter here. No automatic substitutions. Planned minutes below are estimates; Live records actual time.</p>
       <h3 style={{ margin: 0 }}>Playing time</h3>
