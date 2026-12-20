@@ -17,6 +17,8 @@ import {
 import { useSquadPlayers } from "../../lib/useSquadPlayers"
 import {
   createTeamEvent,
+  rescheduleFixture,
+  fixtureTiming,
   loadEventResponses,
   loadGuardianPlayerIds,
   loadTeamEvents,
@@ -27,6 +29,8 @@ import {
   type TeamEvent,
   type TeamEventType,
 } from "../../lib/teamEvents"
+import { openScheduledMatch } from "../../lib/scheduledMatch"
+import { buildFixtureCalendar, exportableFixtures } from "../../lib/fixtureCalendar"
 import type { WorkspaceTab } from "../../lib/workspaces"
 import { useTeamAccess } from "../system/TeamAccessProvider"
 
@@ -97,6 +101,29 @@ export default function ScheduleScreen({ onNavigate }: Props) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState("")
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportDuration, setExportDuration] = useState(90)
+
+  async function exportForSpond() {
+    if (!activeTeam || !canManage) return
+    setSaving(true)
+    try {
+      // Read fresh fixtures; never export a previous team's cached screen state.
+      const fresh = await loadTeamEvents(activeTeam.teamId)
+      const calendar = buildFixtureCalendar(fresh, activeTeam.teamId, exportDuration)
+      const url = URL.createObjectURL(new Blob([calendar], { type: "text/calendar;charset=utf-8" }))
+      const link = document.createElement("a")
+      link.href = url
+      link.download = "football-os-spond-fixtures.ics"
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000)
+      setMessage(`Calendar file prepared with ${exportableFixtures(fresh, activeTeam.teamId).length} matches. Import it in Spond's website Season Planner; check for existing games first.`)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Export could not be created.")
+    } finally { setSaving(false) }
+  }
 
   const playerKeys = useMemo(
     () => players.map((player) => player.cloudId ?? player.id),
@@ -201,6 +228,27 @@ export default function ScheduleScreen({ onNavigate }: Props) {
 
       {message && <div className="fos-schedule-message">{message}</div>}
 
+      {canManage && (
+        <section className="fos-schedule-card">
+          <button type="button" onClick={() => setExportOpen(!exportOpen)} aria-expanded={exportOpen}>
+            Export for Spond
+          </button>
+          {exportOpen && <div style={{ display: "grid", gap: 12, marginTop: 12 }}>
+            <p>Download upcoming matches from this team's saved Schedule. This is a one-off import, not live FA or Spond syncing.</p>
+            <p>Includes title, kick-off, end time and venue only. Player information, availability and private notes are not exported.</p>
+            <label>Default event length when no end time is saved
+              <select value={exportDuration} onChange={event => setExportDuration(Number(event.target.value))} style={{ minHeight: 44, marginLeft: 8 }}>
+                <option value={60}>60 minutes</option><option value={90}>90 minutes</option><option value={120}>120 minutes</option>
+              </select>
+            </label>
+            <p>In Spond's website: Event → Plan your season → Import. Review times, set arrival times and choose recipients before saving. Re-importing may duplicate games; update existing events for later changes.</p>
+            <button type="button" disabled={loading || saving} onClick={() => void exportForSpond()} style={{ minHeight: 44 }}>
+              {saving ? "Preparing…" : "Download fixture calendar (.ics)"}
+            </button>
+          </div>}
+        </section>
+      )}
+
       {adding && activeTeam && (
         <NewEventForm
           teamId={activeTeam.teamId}
@@ -300,6 +348,44 @@ export default function ScheduleScreen({ onNavigate }: Props) {
   )
 }
 
+function FixtureChange({ event, onChanged }: {event: TeamEvent; onChanged: () => Promise<void>}) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [notice, setNotice] = useState("")
+  const show = (iso: string) => new Date(iso).toLocaleString("en-GB", {dateStyle:"medium", timeStyle:"short"})
+  const changed = value && Number.isFinite(Date.parse(value)) && Date.parse(value) !== Date.parse(event.startsAt)
+  const timing = changed ? fixtureTiming(event, value) : null
+  return <section className="fos-schedule-card">
+    {!editing ? <button className="fos-back-button" onClick={() => {
+      const start = new Date(event.startsAt)
+      setValue(new Date(start.getTime() - start.getTimezoneOffset()*60000).toISOString().slice(0,16))
+      setError(""); setEditing(true)
+    }}>Change kick-off</button> : <form style={{display:"grid",gap:12}} onSubmit={async e => {
+      e.preventDefault()
+      if (!timing || busy) return
+      setBusy(true); setError("")
+      try {
+        await rescheduleFixture(event, timing.startsAt)
+        setNotice(event.title + ": kick-off changed from " + show(event.startsAt) + " to " + show(timing.startsAt) +
+          (timing.meetAt ? ". Please meet at " + show(timing.meetAt) : "") +
+          (event.locationName ? ". Venue: " + event.locationName : "") + ". Please confirm you can still attend.")
+        setEditing(false); await onChanged()
+      } catch (err) { setError(err instanceof Error ? err.message : "Save failed.") }
+      finally { setBusy(false) }
+    }}>
+      <strong>Current kick-off: {show(event.startsAt)}</strong>
+      <label>Revised kick-off <input type="datetime-local" required value={value} onChange={e=>setValue(e.target.value)} /></label>
+      {timing && <p>New kick-off: {show(timing.startsAt)}. {timing.meetAt ? "Meet: " + show(timing.meetAt) + "." : "No meet time set."}</p>}
+      <button disabled={!changed || busy}>{busy ? "Saving…" : "Confirm fixture change"}</button>
+      <button type="button" disabled={busy} onClick={()=>setEditing(false)}>Cancel</button>
+    </form>}
+    {notice && !editing && <div><strong>Parent update</strong><p>{notice}</p><button onClick={async()=>{try {await navigator.clipboard.writeText(notice);setError("Copied.")} catch {setError("Select and copy the message above.")}}}>Copy parent update</button></div>}
+    {error && <p role="status">{error}</p>}
+  </section>
+}
+
 function EventDetail({
   event,
   players,
@@ -382,10 +468,19 @@ function EventDetail({
         </div>
       </section>
 
+      {canManage && event.teamId === teamId && event.eventType === "match" && event.status === "scheduled" && <FixtureChange key={event.id} event={event} onChanged={onChanged} />}
+
       {event.notes && <section className="fos-event-notes"><strong>Event notes</strong><p>{event.notes}</p></section>}
 
       {event.eventType === "match" && canManage && event.status === "scheduled" && (
-        <button type="button" className="fos-matchday-cta" onClick={() => onNavigate("matchday")}>
+        <button type="button" className="fos-matchday-cta" onClick={() => {
+          try {
+            openScheduledMatch(event, responses)
+            onNavigate("matchday")
+          } catch {
+            window.alert("Match details could not be opened. Please allow browser storage and try again.")
+          }
+        }}>
           <Trophy />
           <span><strong>Open Matchday</strong><small>Prepare squad, formation and live match tools</small></span>
           <ChevronRight />
