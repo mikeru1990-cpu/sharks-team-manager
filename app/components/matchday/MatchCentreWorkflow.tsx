@@ -914,6 +914,80 @@ function pitchChanges(lineup: Record<string,string>, live: string[], positions: 
   return {off,on,moves}
 }
 
+function RotationPitches({layout,live,positions,lineup,changes,quarter,name}:{
+  layout:PitchSlot[]; live:string[]; positions:Positions; lineup:Record<string,string>
+  changes:ReturnType<typeof pitchChanges>; quarter:number; name:(id:string)=>string
+}) {
+  const [selected,setSelected] = useState("")
+  const focus = changes.moves.find(m=>m.id===selected) ?? changes.moves[0]
+  const current = Object.fromEntries(live.map(id=>[positions[id],id]))
+  const ids = Array.from(new Set([...live,...Object.values(lineup)]))
+  const initials = ids.map(id=>{
+    const parts = (name(id).trim() || "Player").split(/[\s-]+/)
+    return (parts.length>1 ? parts[0][0]+parts[parts.length-1][0] : parts[0].slice(0,2)).toUpperCase()
+  })
+  function badge(id:string) {
+    const i=ids.indexOf(id), code=initials[i]
+    return initials.indexOf(code)===initials.lastIndexOf(code) ? code : code+(initials.slice(0,i+1).filter(x=>x===code).length)
+  }
+  const start = focus && layout.find(s=>current[s.key]===focus.id)
+  const end = focus && layout.find(s=>lineup[s.key]===focus.id)
+  function arrow(from:PitchSlot,to:PitchSlot) {
+    const dx=(to.x-from.x)*2, dy=(to.y-from.y)*2.8
+    const length=Math.hypot(dx,dy)
+    const transform=`translate(${from.x*2} ${from.y*2.8}) rotate(${Math.atan2(dy,dx)*180/Math.PI})`
+    if (length<48) return <g transform={transform}><path d={`M0 -18 Q${length/2} -32 ${length} -18 l-5 -10 m5 10 l-11 1`} stroke="#fde047" strokeWidth="3" fill="none"/></g>
+    return <g transform={transform}>
+      <path d={`M16 0 H${length-22}`} stroke="#091a32" strokeWidth="8"/>
+      <path d={`M16 0 H${length-22}`} stroke="#fde047" strokeWidth="4"/>
+      <path d={`M${length-15} 0 l-12 -8 v16 Z`} fill="#fde047" stroke="#091a32"/>
+    </g>
+  }
+  function board(upcoming:boolean) {
+    const side=upcoming?lineup:current
+    const title=upcoming?"Q"+quarter+" · Next":"On pitch"
+    return <div style={{minWidth:0}}>
+      <div style={{fontWeight:800,textAlign:"center",paddingBottom:5,fontSize:14}}>{title}</div>
+      <svg role="img" aria-label={title+": "+layout.map(s=>s.label+" "+(side[s.key]?name(side[s.key]):"empty")).join(", ")}
+        viewBox="0 0 200 280" style={{width:"100%",display:"block",borderRadius:10,background:"#085445"}}>
+        {[0,2,4,6].map(i=><rect key={i} y={i*35} width="200" height="35" fill="#ffffff" opacity=".05"/>)}
+        <g stroke="#a7f3d0" opacity=".65" strokeWidth="1.5" fill="none">
+          <rect x="6" y="6" width="188" height="268"/>
+          <path d="M6 140H194 M49 6V40H151V6 M49 274V240H151V274 M77 6V19H123V6 M77 274V261H123V274"/>
+          <circle cx="100" cy="140" r="24"/>
+        </g>
+        {!upcoming && start && end && arrow(start,end)}
+        {layout.map(s=>{
+          const id=side[s.key]
+          if (!id) return null
+          const off=changes.off.includes(id), on=changes.on.some(p=>p.id===id)
+          const move=changes.moves.some(p=>p.id===id)
+          const colour=off?"#fda4af":on?"#86efac":move?"#93c5fd":"#f8fafc"
+          const active=focus?.id===id
+          return <g key={s.key} transform={`translate(${s.x*2} ${s.y*2.8})`}>
+            <title>{name(id)+" · "+s.label}</title>
+            <circle r="15" fill={colour} stroke={active?"#fde047":"#092034"} strokeWidth={active?4:2}/>
+            <text y="5" textAnchor="middle" fontSize={badge(id).length>2?11:15} fontWeight="900" fill="#08162b">{badge(id)}</text>
+          </g>
+        })}
+      </svg>
+    </div>
+  }
+  return <>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>{board(false)}{board(true)}</div>
+    {focus && <small style={{color:"#fde68a"}}>Arrow: {name(focus.id)} · Tap a move to follow it.</small>}
+    {!!changes.off.length && <div><b style={{color:"#fda4af"}}>OFF</b> · {changes.off.map(id=>badge(id)+" "+name(id)).join(", ")}</div>}
+    {changes.on.map(p=><div key={p.id}><b style={{color:"#86efac"}}>ON</b> · {badge(p.id)} {name(p.id)} → {p.to}</div>)}
+    {changes.moves.map(p=><button key={p.id} type="button" aria-pressed={focus?.id===p.id} onClick={()=>setSelected(p.id)}
+      style={{...row,fontSize:15,borderColor:focus?.id===p.id?"#fde047":"#476489"}}>
+      <b style={{color:"#93c5fd"}}>MOVE</b> · {badge(p.id)} {name(p.id)} · {p.from} → {p.to}
+    </button>)}
+    <details><summary style={{padding:"12px 0",cursor:"pointer"}}>All positions</summary>
+      {layout.map(s=><p key={s.key}><b>{s.label}</b> · {current[s.key]?name(current[s.key]):"—"} → {name(lineup[s.key])}</p>)}
+    </details>
+  </>
+}
+
 function Live({
   squadIds, draftKey, elapsed, periodStart, matchMinutes, reviewPlan,
   clock, remaining, lastAction,
@@ -1062,9 +1136,8 @@ function Live({
               {ready || due<=0 ? "Due now" : Math.floor(due/60)+":"+String(due%60).padStart(2,"0")+" left"}
             </b>
           </div>
-          {!!changes.off.length && <div><b style={{color:"#fda4af"}}>OFF</b> · {changes.off.map(displayName).join(", ")}</div>}
-          {changes.on.map(p=><div key={p.id}><b style={{color:"#86efac"}}>ON</b> · {displayName(p.id)} → {p.to}</div>)}
-          {changes.moves.map(p=><div key={p.id}><b style={{color:"#93c5fd"}}>MOVE</b> · {displayName(p.id)} · {p.from} → {p.to}</div>)}
+          {next && <RotationPitches key={applied} layout={layout} live={live} positions={positions}
+            lineup={next.lineup} changes={changes} quarter={applied+1} name={displayName}/>}
           {!changes.off.length && !changes.on.length && !changes.moves.length && <span>Same players and positions. Confirm the quarter in Rotations.</span>}
           <button style={{...tap,background:"#1d4ed8"}} onClick={reviewPlan}>Review Q{applied+1} in Rotations</button>
         </> : <span>{!applied ? "No active rotation plan. Use Subs for manual changes." : applied===4 ? "Q4 applied · Final rotation" : atBreak && applied===period+1 ? "Q"+applied+" ready to start" : "Check the clock and applied quarter in Rotations."}</span>}
